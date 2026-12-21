@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Portable hand-off between the guest thread (GX sink) and the Switch renderer
+// thread. No deko3d code here: the sink decodes textures into immutable
+// snapshots on the guest thread (the game may rewrite texture RAM right after a
+// draw) and the renderer turns the items into GPU work and presents them.
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <type_traits>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "fepor/rt.h"
+
+namespace fepor::rt {
+
+constexpr int kEfbW = 640;
+constexpr int kEfbH = 528;
+
+// Allocator for decoded texture pixels: resize() leaves the bytes uninitialised
+// instead of zero-filling them, because decode_texture_to() overwrites every
+// pixel. A 608x448 frame (1.6 MB) skipped a full zero-fill write per plane set.
+template <class T>
+struct NoInitAlloc {
+    using value_type = T;
+    NoInitAlloc() = default;
+    template <class U>
+    constexpr NoInitAlloc(const NoInitAlloc<U>&) noexcept {}
+    T* allocate(size_t n) { return static_cast<T*>(::operator new(n * sizeof(T))); }
+    void deallocate(T* p, size_t) noexcept { ::operator delete(p); }
+    template <class U>
+    struct rebind {
+        using other = NoInitAlloc<U>;
+    };
+    using is_always_equal = std::true_type;
+    template <class U>
+    void construct(U* p) noexcept {
+        ::new ((void*)p) U;  // default-initialise: no zero fill for trivial types
+    }
+    template <class U, class... Args>
+    void construct(U* p, Args&&... args) {
+        ::new ((void*)p) U(std::forward<Args>(args)...);
+    }
+    template <class U>
+    void destroy(U* p) noexcept {
+        p->~U();
+    }
+    bool operator==(const NoInitAlloc&) const noexcept { return true; }
+    bool operator!=(const NoInitAlloc&) const noexcept { return false; }
+};
+
+// Decoded RGBA8 texture (row 0 = top). Immutable once shared.
+struct TexSnap {
+    uint32_t w = 0, h = 0;
+    std::vector<uint8_t, NoInitAlloc<uint8_t>> rgba;
+    // Unique id (never reused, also across TexSnap objects): the GPU texture
+    // cache is keyed by it, so a freed snapshot's address cannot alias a new one.
+    uint64_t uid = 0;
+    TexSnap() {
+        static std::atomic<uint64_t> next{1};
+        uid = next.fetch_add(1, std::memory_order_relaxed);
+    }
+};
+
+enum class EventKind : uint8_t { Draw, Copy, Clear, Present, Finish };
+
+struct Event {
+    EventKind kind = EventKind::Finish;
+
+    // Draw
+    GxPrim prim = GxPrim::Triangles;
+    // Shared, immutable snapshot of the GX state for this draw (the producer
+    // keeps one per state change, so repeated draws cost one pointer copy).
+    std::shared_ptr<const GxRenderState> state;
+    std::vector<GxVertex> verts;
+    uint32_t used_tex = 0;  // bit m: texture map m is sampled by a TEV stage
+    std::shared_ptr<const TexSnap> snap[8];
+    int32_t efb_tex[8] = {-1, -1, -1, -1, -1, -1, -1, -1};  // >= 0: EFB copy id to sample
+
+    // Copy (EFB -> texture). id is also used by later Draw items.
+    int64_t copy_id = 0;
+    // Copy, Clear and Present rectangle
+    uint32_t x = 0, y = 0, w = 0, h = 0;
+    uint8_t format = 0;  // Copy: GX copy format
+    // Clear
+    bool clear_color = false, clear_depth = false;
+    uint8_t rgba[4] = {0, 0, 0, 0};
+    uint32_t z = 0;
+};
+
+// One queue per run. Producers push; the renderer (one thread) pops.
+class FrameQueue {
+public:
+    FrameQueue() { free_.reserve(kMaxPending); }
+    // Guest thread: add an event, blocking while too many are pending.
+    void push(Event&& ev);
+    // Guest thread: push a draw event and hand the decoded vertex vector to the
+    // queue in one lock; `verts` receives a recycled buffer (same capacity, empty)
+    // for the next decode, or an empty vector when the free list is empty.
+    void push_draw(Event&& ev, std::vector<GxVertex>& verts);
+    // Renderer thread: give processed events back (their vertex buffers are reused).
+    void recycle(std::vector<Event>& evs);
+    // Renderer thread: move all pending events into `out`. Returns true when at least one was moved.
+    bool take(std::vector<Event>& out);
+    // Renderer thread: wait until an event is pending or `timeout_ms` passes (for input polling).
+    void wait(int timeout_ms);
+    // Stop all producers and wake the renderer.
+    void stop();
+    bool stopped() const { return stopped_.load(std::memory_order_acquire); }
+    size_t pending() const;
+    // Number of events ever enqueued. The renderer uses a mark from this
+    // counter to wait for the events of an old video mode before switching.
+    uint64_t enqueued() const { return enqueued_.load(std::memory_order_relaxed); }
+    // Bumped when the renderer recreates EFB copies (resolution change). The
+    // sink then drops its EFB-copy cache so old copy ids are not sampled.
+    uint32_t efb_epoch() const { return efb_epoch_.load(std::memory_order_acquire); }
+    void bump_efb_epoch() { efb_epoch_.fetch_add(1, std::memory_order_release); }
+
+private:
+    mutable std::mutex mu_;
+    std::condition_variable cv_;
+    std::condition_variable space_cv_;
+    static constexpr size_t kMaxPending = 1024;
+    // Fixed ring of event slots (no per-event block allocation like std::deque).
+    std::vector<Event> ring_ = std::vector<Event>(kMaxPending);
+    std::vector<Event> free_;  // recycled events, guarded by mu_
+    size_t head_ = 0, count_ = 0;  // guarded by mu_
+    std::atomic<bool> stopped_{false};
+    std::atomic<uint64_t> enqueued_{0};
+    std::atomic<uint32_t> efb_epoch_{0};
+};
+
+// The GX sink for the Switch renderer: converts draws and EFB copies to events
+// (texture decode + snapshot cache, EFB-copy lookup and RAM fingerprint checks,
+// same rules as the software renderer in render.cpp). Lives as long as the
+// process: the renderer stops consuming at exit, the sink then drops events.
+std::unique_ptr<GxSink> make_frame_sink(std::shared_ptr<FrameQueue> queue);
+
+// Guest thread: total time (ns) spent blocked in FrameQueue::push since the last call.
+uint64_t frame_queue_wait_ns_and_reset();
+// Guest thread: EFB copies dropped because the RAM at the copy destination
+// changed after the copy; the renderer reads and resets the count.
+uint64_t frame_queue_copy_fp_misses_and_reset();
+
+}  // namespace fepor::rt

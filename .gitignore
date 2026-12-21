@@ -1,0 +1,30 @@
+# Build output
+switch/build/
+build-rt/
+switch/*.nro
+switch/*.nacp
+switch/*.elf
+switch/*.map
+*.o
+*.a
+
+# Upstream reference clone (public repository, not part of this project)
+reference/
+
+# Everything derived from the game's disc: never commit any of it
+out/
+gen/
+disc/
+saves/
+*.iso
+*.gcm
+*.ciso
+*.rvz
+*.gcz
+*.dol
+*.wad
+*.thp
+*.gci
+*.raw
+*.log
+boot.txt

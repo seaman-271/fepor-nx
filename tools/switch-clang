@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Cross-compiles C++ for the Switch's Cortex-A57 with Clang.
+#
+# The code that `fepor-recomp generate` emits relies on Clang extensions
+# (`ext_vector_type`, `[[clang::musttail]]`), so devkitA64's GCC cannot build
+# it. Clang is a cross-compiler by default: point it at devkitA64's C and C++
+# headers, and it produces AArch64 objects that devkitA64's GCC driver links
+# with libnx into the NRO.
+#
+# Environment:
+#   DEVKITPRO      devkitPro root (default /opt/devkitpro)
+#   CLANG_BIN      clang executable to run (default clang-18; tested with 18.1.3)
+set -euo pipefail
+
+: "${DEVKITPRO:=/opt/devkitpro}"
+CLANG_BIN="${CLANG_BIN:-clang-18}"
+SYSROOT="$DEVKITPRO/devkitA64/aarch64-none-elf"
+
+if [ ! -d "$SYSROOT/include/c++" ]; then
+    echo "switch-clang: no C++ headers under $SYSROOT (set DEVKITPRO)" >&2
+    exit 1
+fi
+GCC_VER="$(ls "$SYSROOT/include/c++" | sort -V | tail -n 1)"
+CXX_INC="$SYSROOT/include/c++/$GCC_VER"
+
+exec "$CLANG_BIN" --target=aarch64-none-elf \
+    -isystem "$CXX_INC" \
+    -isystem "$CXX_INC/aarch64-none-elf" \
+    -isystem "$SYSROOT/include" \
+    -march=armv8-a+crc+crypto -mtune=cortex-a57 \
+    -fPIC -ftls-model=local-exec -std=c++20 "$@"
