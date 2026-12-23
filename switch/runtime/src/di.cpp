@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Disc Interface (0xCC006000): the DVD drive, answered by reading the player's disc image directly
-// (di.rs). Commands complete immediately. Only what the SDK uses is modelled: inquiry, read, seek,
+// (di.rs). Disc reads run on their own thread and complete with the drive's transfer interrupt, as on the
+// console (V30); every other command completes immediately. Only what the SDK uses is modelled: inquiry, read, seek,
 // and the status/interrupt registers.
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "fepor/rt.h"
 
@@ -56,6 +64,99 @@ struct Di::Impl {
     uint32_t cover = 0;
     bool trace = false;
 
+    // V30: one read in flight, like the drive. A read used to block the guest
+    // thread for the whole SD access, and that thread also mixes the sound.
+    std::thread reader;
+    std::mutex mu;
+    std::condition_variable cv;
+    bool stop = false, request = false;  // guarded by mu
+    uint64_t rd_offset = 0;
+    uint8_t* rd_dst = nullptr;
+    size_t rd_len = 0;
+    uint32_t rd_ticket = 0;  // graphics commands issued before the read
+    std::vector<uint8_t> bounce;  // reader thread only
+    std::atomic<bool> done{false};
+    bool ok = true;         // written before done
+    bool busy = false;      // guest thread only
+
+    ~Impl() {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            stop = true;
+        }
+        cv.notify_all();
+        if (reader.joinable()) reader.join();
+    }
+
+    // V38: never let the system read straight into guest RAM. While a file read
+    // runs, the Switch takes the destination pages away from the program, and the
+    // GX worker faulted on a display list there (battle loads crashed). It is also
+    // behind the guest: the console's drive needs longer to seek than the GPU to
+    // finish, so let the commands issued before the read finish before replacing data.
+    bool read_to_ram() {
+        constexpr size_t kPart = 512 * 1024;
+        if (bounce.empty()) bounce.resize(kPart);
+        for (size_t at = 0; at < rd_len;) {
+            const size_t n = std::min(kPart, rd_len - at);
+            if (!disc->read_at(rd_offset + at, bounce.data(), n)) return false;
+            if (at == 0)
+                for (int i = 0; i < 2000 && !machine().hw.gx_decoded(rd_ticket); i++) std::this_thread::sleep_for(std::chrono::microseconds(250));
+            std::memcpy(rd_dst + at, bounce.data(), n);
+            at += n;
+        }
+        return true;
+    }
+
+    void reader_loop() {
+        pin_thread("disc reader", 1, -1);
+        std::unique_lock<std::mutex> lk(mu);
+        for (;;) {
+            cv.wait(lk, [&] { return stop || request; });
+            if (stop) return;
+            request = false;
+            lk.unlock();
+            ok = read_to_ram();
+            done.store(true, std::memory_order_release);
+            done.notify_all();
+            lk.lock();
+        }
+    }
+
+    void start_read(uint64_t offset, uint8_t* dst, size_t n) {
+        if (!reader.joinable()) reader = std::thread([this] { reader_loop(); });
+        const uint32_t ticket = machine().hw.gx_ticket();
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            rd_offset = offset;
+            rd_dst = dst;
+            rd_len = n;
+            rd_ticket = ticket;
+            done.store(false, std::memory_order_relaxed);
+            request = true;
+        }
+        busy = true;
+        cv.notify_one();
+    }
+
+    // Guest thread: finish the command once its data is in RAM.
+    void poll() {
+        if (__builtin_expect(!busy, 1) || !done.load(std::memory_order_acquire)) return;
+        busy = false;
+        if (!ok) die("disc read at %#llx failed", (unsigned long long)rd_offset);
+        finish(true);
+    }
+
+    void finish(bool dma) {
+        if (dma) {
+            // The driver measures how much was transferred from what remains.
+            regs[DIMAR / 4] = regs[DIMAR / 4] + regs[DILENGTH / 4];
+            regs[DILENGTH / 4] = 0;
+        }
+        regs[DIIMMBUF / 4] = 0;
+        regs[DICR / 4] &= ~1u;
+        status |= SR_TCINT;
+    }
+
     void execute(uint32_t cr, uint8_t* ram) {
         const uint32_t cmd = regs[DICMDBUF0 / 4];
         const bool dma = (cr & 2) != 0;
@@ -77,21 +178,15 @@ struct Di::Impl {
                 const uint64_t offset = (uint64_t)regs[DICMDBUF1 / 4] * 4;
                 const size_t n = regs[DICMDBUF2 / 4];
                 if (disc && dma && mar + len <= ram_len && n <= len) {
-                    if (!disc->read_at(offset, ram + mar, n)) {
-                        die("disc read at %#llx failed", (unsigned long long)offset);
-                    }
+                    start_read(offset, ram + mar, n);
+                    return;
                 }
                 break;
             }
             default:
                 break;  // seek, stop motor, audio streaming: nothing to do
         }
-        if (dma) {
-            // The driver measures how much was transferred from what remains.
-            regs[DIMAR / 4] = regs[DIMAR / 4] + (uint32_t)len;
-            regs[DILENGTH / 4] = 0;
-        }
-        regs[DIIMMBUF / 4] = 0;
+        finish(dma);
     }
 };
 
@@ -104,7 +199,20 @@ void Di::attach(Disc* disc) {
     impl_->disc = disc;
 }
 
+void Di::reset() {
+    Impl& im = *impl_;
+    if (im.busy) im.done.wait(false, std::memory_order_acquire);  // it writes into guest RAM
+    im.busy = false;
+    for (uint32_t& r : im.regs) r = 0;
+    im.status = im.cover = 0;
+}
+
+bool Di::loading() const {
+    return impl_->busy && !impl_->done.load(std::memory_order_acquire);
+}
+
 bool Di::interrupt_pending() const {
+    impl_->poll();
     const uint32_t status = impl_->status;
     const uint32_t cover = impl_->cover;
     const uint32_t mask = ((status >> 1 & 1) << 2) | ((status >> 3 & 1) << 4) | ((status >> 5 & 1) << 6);
@@ -114,6 +222,7 @@ bool Di::interrupt_pending() const {
 uint32_t Di::read(uint32_t off, uint32_t size) {
     (void)size;
     Impl& im = *impl_;
+    im.poll();
     switch (off) {
         case DISR:
             return im.status;
@@ -129,6 +238,7 @@ uint32_t Di::read(uint32_t off, uint32_t size) {
 
 void Di::write(uint32_t off, uint32_t value, uint8_t* ram) {
     Impl& im = *impl_;
+    im.poll();
     switch (off) {
         case DISR:
             // Masks are plain storage; flags clear on write of 1.
@@ -138,12 +248,13 @@ void Di::write(uint32_t off, uint32_t value, uint8_t* ram) {
             im.cover = (value & 2) | (im.cover & CVR_INT & ~(value & CVR_INT));
             break;
         case DICR:
-            im.regs[DICR / 4] = value;
-            if (value & 1) {
-                im.execute(value, ram);
-                im.regs[DICR / 4] &= ~1u;
-                im.status |= SR_TCINT;
+            if ((value & 1) && im.busy) {
+                // The SDK never does this; keep the order if something does.
+                im.done.wait(false, std::memory_order_acquire);
+                im.poll();
             }
+            im.regs[DICR / 4] = value;
+            if (value & 1) im.execute(value, ram);
             break;
         default:
             if (off <= DIIMMBUF) im.regs[off / 4] = value;

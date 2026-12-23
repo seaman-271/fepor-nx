@@ -27,12 +27,16 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "fepor/rt.h"
+#include "fepor/tex.h"
+#include "tev_spec.h"
 #include "frame_queue.h"
 #include "input.h"
 #include "menu.h"
+#include "movie_film.h"
 #include "saltynx.h"
 #include "shaders_embedded.h"
 
@@ -53,12 +57,18 @@ using fepor::rt::GxTevStage;
 using fepor::rt::GxVertex;
 using fepor::rt::TexSnap;
 
-constexpr uint32_t kSwapImages = 3;
-// The guest EFB is 640x528 guest pixels. Internal resolution uses an integer
-// scale: 1x, 2x or 3x.
-constexpr uint32_t kEfbScale[3] = {1, 2, 3};
-static constexpr uint32_t efb_scale(int index) {
-    return (index >= 0 && index <= 2) ? kEfbScale[index] : 1u;
+constexpr uint32_t kSwapImages = 4;  // V27: was 3. Each present waited out the rest of the vsync even with frames
+                                      // backed up, so one slow frame could never be absorbed (V26 battles: 10-14
+                                      // stale frames dropped per 2 s while the game ran 60). A 4th image adds that slack.
+// XFB is 608x448. Keep hidden GX margins in the same coordinate system.
+// Round shared edges once so adjacent scissor/copy rectangles stay adjacent.
+struct NativeGrid {
+    int w,h;
+    int x(int v) const { return (v*w + 304)/608; }
+    int y(int v) const { return (v*h + 224)/448; }
+};
+constexpr NativeGrid nativeGrid(int r) {
+    return r==0 ? NativeGrid{854,480} : r==2 ? NativeGrid{1920,1080} : NativeGrid{1280,720};
 }
 
 constexpr uint32_t kFrames = 2;            // frame slots (command list + data memory)
@@ -68,20 +78,24 @@ constexpr uint32_t kUboSize = 6u << 20;    // 2048 bytes per draw (vertex 256 + 
 constexpr uint32_t kVtxOff = kUboOff + kUboSize;
 constexpr uint32_t kVtxSize = 8u << 20;
 constexpr uint32_t kStagingOff = kVtxOff + kVtxSize;
-constexpr uint32_t kStagingSize = 8u << 20;
-constexpr uint32_t kDataSize = kStagingOff + kStagingSize;
+constexpr uint32_t kStagingSize = 16u << 20;  // a battle loads several 4 MB textures in one frame
+constexpr uint32_t kMapOff = kStagingOff + kStagingSize;
+constexpr uint32_t kMapSize = 2u << 20;
+constexpr uint32_t kDataSize = kMapOff + kMapSize;
+// V7: GPU timestamp reports (16 bytes each: value, timestamp), 64 bytes per
+// slot, in their own CPU-uncached block (deko3d has no CPU cache invalidate).
+constexpr uint32_t kTsSlotBytes = 4096u;  // V8: 9 reports per slot; V23: + chunk boundaries from 256
+constexpr uint32_t kChunkTsMax = 120;
+constexpr bool kTalkAnchor = true;       // V27: map talk boxes anchored to the screen sides
+constexpr bool kTileGrow = true;         // V27: portrait animation tiles cover their holes
+constexpr uint32_t kTsMemSize = 2u * kTsSlotBytes;  // V23: two slots of 4 KB
 constexpr uint32_t kImgMemSize = 512u << 20;  // decoded game textures (fewer pool resets; FMV streams 3 planes per frame)
 constexpr uint32_t kMiscSize = 1u << 20;
-constexpr uint32_t kCodeMemSize = 128u << 10;
+constexpr uint32_t kCodeMemSize = 6u << 20;  // V19: + the specialised TEV shaders, V32: + fogged variants
 
 constexpr uint32_t kMaxImageDescs = 4096;
-constexpr uint32_t kNumSamplers = 18;
+constexpr uint32_t kNumSamplers = 54;  // V9: x3 mip modes (none, nearest, linear)
 constexpr uint32_t kCopySlots = 32;
-// Compiled shader cache on the SD card (written at first boot, validated on
-// every later boot against the DKSH modules embedded in this build).
-constexpr const char* kShaderCacheDir = "sdmc:/switch/FEPoR-Switch/shaders";
-constexpr uint32_t kShaderCacheMagic = 0x48435346u;  // "FSCH" in little-endian bytes
-constexpr uint16_t kShaderCacheVersion = 1;
 constexpr uint32_t kDescWhite = 0;
 constexpr uint32_t kDescEfb = 1;
 constexpr uint32_t kDescCopyBase = 2;
@@ -128,91 +142,106 @@ static uint32_t pack4(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
     return (uint32_t)a | ((uint32_t)b << 8) | ((uint32_t)c << 16) | ((uint32_t)d << 24);
 }
 
-// Identity swap table 0: every specialised shader below uses v_col0 straight
-// and expects the default channel order for texture samples.
-static bool swap0_identity(const fepor::rt::GxRenderState& st) {
-    return st.swaps[0][0] == 0 && st.swaps[0][1] == 1 && st.swaps[0][2] == 2 && st.swaps[0][3] == 3;
-}
-
-// Pick the small one-stage shader for the exact TEV states that cover almost
-// all 2D UI draws. Returns 0 when the generic one-stage shader must run.
-static uint32_t fast_mode_for(const fepor::rt::GxRenderState& st) {
-    const fepor::rt::GxTevStage& t = st.tev[0];
-    if ((t.chan & 3) != 0) return 0;
-    if ((t.alpha_env & 0x0F) != 0 || !swap0_identity(st)) return 0;
-    const uint32_t ce = t.color_env, ae = t.alpha_env;
-    const bool ce_prod = ce == 0x0008f8af || ce == 0x0008fa8f;  // tex.rgb * ras.rgb
-    const bool ce_ras = ce == 0x0008fffa;                        // ras.rgb
-    const bool ae_texras = ae == 0x0008f2f0;                     // tex.a * ras.a
-    const bool ae_ras = ae == 0x0008ffd0;                        // ras.a
-    const bool ae_ka = ae == 0x0008ffe0;                         // KONST alpha
-    if (t.tex_enable) {
-        if (ce_prod && ae_texras) return 1;
-        if (ce_prod && ae_ras) return 3;
-        if (ce_ras && ae_texras) return 4;
-        return 0;
-    }
-    if (ce_ras && ae_ras) return 2;
-    if (ce_ras && ae_ka) return 5;
-    return 0;
-}
-
-// Two-stage EFB-copy edge shadow: black colour, alpha = copy0.a - copy1.a.
-static bool is_shadow_2stage(const fepor::rt::GxRenderState& st) {
-    const fepor::rt::GxTevStage& a = st.tev[0];
-    const fepor::rt::GxTevStage& b = st.tev[1];
-    return a.color_env == 0x0008ffff && a.alpha_env == 0x00009ff0 &&
-           b.color_env == 0x0008fff0 && b.alpha_env == 0x00049f80 &&
-           a.tex_enable && b.tex_enable && (a.texmap & 7) == 0 && (b.texmap & 7) == 1 &&
-           (a.texcoord & 7) == 0 && (b.texcoord & 7) == 1 &&
-           ((a.alpha_env & 0x0F) == 0) && ((b.alpha_env & 0x0F) == 0) && swap0_identity(st);
-}
-
-// Exact TEV stage descriptor check for the specialised multi-stage shaders:
-// texture enabled, identity texture/raster swizzle (alpha_env bits 0..3 = 0),
-// vertex colour channel 0, fixed texture map and coordinate set.
-static bool tev_stage_is(const fepor::rt::GxTevStage& t, uint32_t ce, uint32_t ae, uint32_t map,
-                         uint32_t tc) {
-    return t.color_env == ce && t.alpha_env == ae && t.tex_enable && (t.texmap & 7) == map &&
-           (t.texcoord & 7) == tc && (t.chan & 3) == 0 && (t.alpha_env & 0x0F) == 0;
-}
-
-// The four multi-stage TEV states that dominate 3D scene draws (a TEV state
-// histogram of a full prologue/battle run shows them at ~98% of all
-// multi-stage draws). Each specialised shader in shaders/fepor_tev*.frag must
-// match the generic shader in fepor.frag for exactly these constants.
-static bool is_tev5(const fepor::rt::GxRenderState& st) {
-    return st.alpha_compare == 0x00780000 && swap0_identity(st) &&
-           tev_stage_is(st.tev[0], 0x0048f8af, 0x0048fff0, 0, 0) &&
-           tev_stage_is(st.tev[1], 0x0088f8af, 0x0088fff0, 1, 1) &&
-           tev_stage_is(st.tev[2], 0x0008248f, 0x0008ffe0, 2, 2) &&
-           tev_stage_is(st.tev[3], 0x0008f08f, 0x0008ff80, 3, 3) &&
-           tev_stage_is(st.tev[4], 0x0008f08f, 0x000cff80, 4, 4);
-}
-static bool is_tev4(const fepor::rt::GxRenderState& st) {
-    return st.alpha_compare == 0x00780000 && swap0_identity(st) &&
-           tev_stage_is(st.tev[0], 0x0048f8af, 0x0048fff0, 0, 0) &&
-           tev_stage_is(st.tev[1], 0x0088f8af, 0x0088fff0, 1, 1) &&
-           tev_stage_is(st.tev[2], 0x0008248f, 0x0008ffe0, 2, 2) &&
-           tev_stage_is(st.tev[3], 0x0008f08f, 0x0008ff80, 3, 3);
-}
-static bool is_tev3(const fepor::rt::GxRenderState& st) {
-    return st.alpha_compare == 0x00440000 && swap0_identity(st) &&
-           tev_stage_is(st.tev[0], 0x0008f8af, 0x0008ffe0, 0, 0) &&
-           tev_stage_is(st.tev[1], 0x0038f8a0, 0x0008ff80, 1, 1) &&
-           tev_stage_is(st.tev[2], 0x0008f8d0, 0x000cf300, 2, 2);
-}
-static bool is_tev2(const fepor::rt::GxRenderState& st) {
-    return st.alpha_compare == 0x00460080 && swap0_identity(st) &&
-           tev_stage_is(st.tev[0], 0x0008f8af, 0x0008f2f0, 0, 0) &&
-           tev_stage_is(st.tev[1], 0x0008f08f, 0x000cff80, 1, 1);
-}
+// V19: the TEV routing predicates live in tev_spec.h (shared with the PC
+// queue test, which collects the specialisation keys).
+using fepor_spec::swap0_identity;
+using fepor_spec::fast_mode_for;
+using fepor_spec::is_shadow_2stage;
+using fepor_spec::is_tev5;
+using fepor_spec::is_tev4;
+using fepor_spec::is_tev3;
+using fepor_spec::is_tev2;
+using fepor_spec::is_tev3b;
 
 struct VertUbo {
     float vp[4];
     float efb[4];  // .x = half width of the guest EFB in guest pixels
     float pick[4]; // .x = texture coordinate set for the 1-stage shader
+    // V33: GxFog for the vertex shader: A, B, C, 1 if orthographic; colour and
+    // curve; centre column and sqrt of the range adjustment. All 0: no fog.
+    float fogA[4], fogColor[4], fogRange[4];
 };
+
+// V36: the same three fog vectors for the fragment stage (binding 1). They
+// change a few times per frame, not per draw.
+struct FogUbo { float a[4], color[4], range[4]; };
+
+// The cache is private to a fenced command slot. The packet's original
+// bytes remain in that slot and are compared before metadata can be reused.
+struct MeshInfo {
+    uint32_t offset=0, count=0, unique=0;
+    uint64_t generation=0;
+    float center[3]{}, radius[3]{};
+    bool rigid=false;
+    void build(const uint8_t* data,unsigned n,uint16_t* ids) {
+        int lo[3]={32767,32767,32767}, hi[3]={-32768,-32768,-32768};
+        uint16_t last[128]{};
+        unique=0;
+        rigid=true;
+        for(unsigned i=0;i<n;++i) {
+            const auto* p=data+24*i;
+            // Hash collisions only cost reuse. All 24 bytes, including
+            // matrix index, normals, colour and both UVs, must agree.
+            unsigned h=(p[1]*31u+p[3]*17u+p[5]*7u+p[0]*13u+p[2]*5u+p[4])&127u;
+            if(last[h] && !std::memcmp(data+24*(last[h]-1),p,24)){
+                ids[i]=last[h]-1;
+                continue;
+            }
+            last[h]=i+1;
+            ids[i]=i;
+            ++unique;
+            rigid=rigid && p[9]==0;
+            for(int j=0;j<3;++j){
+                int x=int(p[2*j])*256+p[2*j+1];
+                if(x>=32768)x-=65536;
+                lo[j]=std::min(lo[j],x);hi[j]=std::max(hi[j],x);
+            }
+        }
+        for(int j=0;j<3;++j){
+            center[j]=.5f*(lo[j]+hi[j]);
+            radius[j]=.5f*(hi[j]-lo[j]);
+        }
+    }
+    // Bound view coordinates with the absolute matrix. Skip the test for
+    // wide normals, matrix palettes, near-plane crossings and unusual inputs.
+    bool outside(const fepor::rt::MapUniform& u,const float* vp,
+                 int left,int top,int right,int bottom) const {
+        if(!rigid || !(u.nm[2][3]>0 && u.nm[0][3]>0 && vp[2]>0 && vp[3]>0))return false;
+        float c[3],r[3];
+        for(int j=0;j<3;++j){
+            const auto* m=u.pm[j];
+            float s=u.nm[0][3];
+            c[j]=m[3];r[j]=0;
+            float error=std::abs(m[3])+1.f;
+            for(int k=0;k<3;++k){
+                float v=m[k]*s;
+                c[j]+=v*center[k];
+                r[j]+=std::abs(v)*radius[k];
+                error+=std::abs(v*center[k]);
+            }
+            r[j]+=(error+r[j])*0.00002f;
+            if(!std::isfinite(c[j]) || !std::isfinite(r[j]))return false;
+        }
+        float nearW=-c[2]-r[2], farW=-c[2]+r[2];
+        if(!(nearW>.01f && std::isfinite(farW)))return false;
+        for(int j=0;j<2;++j){
+            // Same off-axis projection as map.vert. Evaluate a conservative
+            // interval of projected positions with a four guest-pixel margin.
+            float a=u.proj[j][j]*(j?-1.f:1.f);
+            float bias=u.proj[j][2]*(j?1.f:-1.f);
+            float l=c[j]*a-r[j]*std::abs(a), h=c[j]*a+r[j]*std::abs(a);
+            float low=l/(l<0?nearW:farW), high=h/(h>0?nearW:farW);
+            if(!(std::abs(bias)<16.f && std::isfinite(low) && std::isfinite(high)))return false;
+            float x=vp[j]+(1.f+bias+low)*(.5f*vp[j+2]);
+            float y=vp[j]+(1.f+bias+high)*(.5f*vp[j+2]);
+            if(y<(j?top:left)-4.f || x>(j?bottom:right)+5.f)return true;
+        }
+        return false;
+    }
+};
+
+struct MapUbo { VertUbo viewport; fepor::rt::MapUniform u; };
+static_assert(sizeof(MapUbo)==912);
 struct CopyUbo {
     int32_t r[4];
 };
@@ -228,22 +257,6 @@ struct DkshHeader {
     uint32_t magic, header_sz, control_sz, code_sz, programs_off, num_programs;
 };
 constexpr uint32_t kDkshMagic = 0x48534B44u;  // "DKSH"
-
-struct ShaderCacheHeader {
-    uint32_t magic;      // kShaderCacheMagic
-    uint16_t version;    // kShaderCacheVersion
-    uint16_t reserved;
-    uint32_t size;       // DKSH payload bytes
-    uint32_t reserved2;
-    uint64_t hash;       // FNV-1a 64 of the embedded DKSH payload
-};
-static_assert(sizeof(ShaderCacheHeader) == 24, "shader cache header size");
-
-uint64_t shader_hash(const unsigned char* d, uint32_t n) {
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (uint32_t i = 0; i < n; i++) h = (h ^ d[i]) * 0x100000001b3ull;
-    return h;
-}
 
 void dk_debug(void*, const char* context, DkResult result, const char* message) {
     fepor::rt::log_printf("deko3d: %s (result %d): %s\n", context ? context : "?", (int)result,
@@ -287,8 +300,16 @@ ImageSpec copy_image_spec(uint32_t w, uint32_t h) {
 
 void efb_image_specs(uint32_t w, uint32_t h, ImageSpec out[3]) {
     const uint32_t render = DkImageFlags_UsageRender | DkImageFlags_HwCompression;
-    out[0] = {DkImageFormat_RGBA8_Unorm, render, w, h};
-    out[1] = {DkImageFormat_Z24S8, render, w, h};
+    // V13: the EFB colour buffer is uncompressed by default. Almost every game
+    // draw writes RGB only (alpha_update off, RGBA6 EFB), and a partial channel
+    // write on a compressed surface needs a tile read/decompress/recompress,
+    // where an uncompressed surface takes it as a plain byte-masked write.
+    // settings.ini efbcomp=1 restores the compressed buffer.
+    const uint32_t colour = menu_state().efbcomp.load() ? render : (uint32_t)DkImageFlags_UsageRender;
+    out[0] = {DkImageFormat_RGBA8_Unorm, colour, w, h};
+    // V13: GX has no stencil. Z24X8 keeps the same 24-bit depth without the
+    // stencil byte a depth-only write would otherwise have to preserve.
+    out[1] = {DkImageFormat_Z24X8, render, w, h};
     out[2] = {DkImageFormat_RGBA8_Unorm, 0, 1, 1};
 }
 
@@ -350,8 +371,17 @@ int wrap_index(uint8_t gx) {
 }
 
 // Sampler descriptor ids: (wrap_s, wrap_t, linear) in 3 x 3 x 2 rectangular order.
-uint32_t sampler_id(uint8_t ws, uint8_t wt, bool linear) {
-    return (uint32_t)((wrap_index(ws) * 3 + wrap_index(wt)) * 2 + (linear ? 1 : 0));
+uint32_t sampler_id(uint8_t ws, uint8_t wt, bool linear, uint32_t mip = 0) {
+    return (uint32_t)((wrap_index(ws) * 3 + wrap_index(wt)) * 2 + (linear ? 1 : 0)) + 18u * (mip > 2 ? 0 : mip);
+}
+// V9: mip levels to build for a GX texture that asks for mip filtering. The
+// level count follows the game's max LOD; tiny or odd textures stay single-level.
+uint32_t mip_levels_for(const fepor::rt::GxTextureDesc& td) {
+    if (td.mip_mode == 0 || td.max_lod < 16 || td.width < 16 || td.height < 16) return 1;
+    uint32_t n = 1, w = td.width, h = td.height;
+    const uint32_t cap = 1u + td.max_lod / 16u;
+    while (n < cap && n < 11 && (w > 1 || h > 1)) { w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1; n++; }
+    return n;
 }
 
 DkBlendFactor src_factor(uint32_t f) {
@@ -380,6 +410,8 @@ DkBlendFactor dst_factor(uint32_t f) {
     }
 }
 
+struct WideCell;
+
 class Renderer {
 public:
     explicit Renderer(std::shared_ptr<FrameQueue> queue) : queue_(std::move(queue)) {}
@@ -388,6 +420,10 @@ public:
     bool create();
     void destroy();
     bool resize();
+    static bool docked(){return appletGetOperationMode()==AppletOperationMode_Console;}
+    // 2: 1080p, 1: 720p. In handheld a 1080p image is scaled to the panel by the display hardware.
+    static int display_target(){return docked() || menu_state().docked.load(std::memory_order_relaxed)?2:1;}
+    int current_resolution() const {return resIndex_;}
     bool set_resolution(int index);
     void update_menu();
     bool handle(const Event& ev);
@@ -396,27 +432,44 @@ public:
     void note_present(uint64_t ns) { presentNs_ += ns; }
 
 private:
+    struct DirectBlock { float scale[5][4]; float factors[4]; };
+    static_assert(sizeof(DirectBlock)==96);
+    struct DirectEntry { DirectBlock data{}; DkGpuAddr addr{}; bool valid=false; };
     struct Slot {
+        DirectEntry directCache[4]{};
         DkCmdBuf cb = nullptr;
         DkMemBlock cmdMem = nullptr;
         DkMemBlock dataMem = nullptr;
         DkFence fence{};
         uint8_t* cpu = nullptr;
         DkGpuAddr gpu = 0;
+        std::vector<MeshInfo> meshCache;
+        size_t meshNumber=0;
+        uint64_t meshGeneration=0;
+        uint32_t mapUsed = 0, mapValid = 0, dirtyMapEnd = 0;
+        const uint8_t* prevMapUbo = nullptr;
+        DkGpuAddr prevMapAddr = 0;
         uint32_t uboUsed = 0, vtxUsed = 0, stagingUsed = 0;
+        // V15: bytes of each region already flushed from the CPU cache this frame
+        // (lists are now submitted in chunks, so each byte is flushed once).
+        uint32_t uboFl = 0, vtxFl = 0, stgFl = 0, mapFl = 0;
         // Bind cache: bind a state only when it differs from the last one in this slot.
         bool hasStateKey = false;
         StateKey stateKey{};
+        uint32_t stateSerial = 0;  // render state the block was last matched to, 0 = unknown
         float stateTex[8][4] = {};
         DkGpuAddr stateAddr = 0;
         bool hasVp = false;
         DkGpuAddr vpAddr = 0;
-        float vp[4] = {};
-        uint32_t vpPick = 0;
+        VertUbo vp{};
         bool hasVpBind = false, hasStBind = false;
+        bool hasFog = false, hasFogBind = false;  // V36: fog block of the fragment stage
+        FogUbo fog{};
+        DkGpuAddr fogAddr = 0;
         DkGpuAddr boundVp = 0, boundSt = 0;
         bool hasShaders = false;
-        uint8_t shaderKind = 0;
+        uint16_t shaderKind = 0;
+        DkShader const* specFs = nullptr;  // V19: bound specialised TEV shader (or none)
         bool hasAttr = false;
         uint32_t attrNuv = 0xFFFFFFFFu, attrStride = 0;
         // Raw GX fields the built deko3d states come from: ~0 = not bound yet.
@@ -425,6 +478,9 @@ private:
         DkScissor scissor{};
         bool hasTex = false;
         DkResHandle texHandles[8]{};
+        // V7 GPU timing: this list opened a game frame / ended with a present.
+        bool tsTop = false, tsPresent = false;
+        uint32_t nChunkTs = 0;  // V23: chunk boundaries recorded in this slot's frame
     };
 
     bool create_swapchain();
@@ -437,9 +493,52 @@ private:
     uint32_t copy_pool_size() const;
 
     uint8_t* alloc_ubo(uint32_t bytes, DkGpuAddr& addr);
-    uint32_t gpu_texture(const std::shared_ptr<const TexSnap>& snap);
+    uint32_t gpu_texture(const std::shared_ptr<const TexSnap>& snap, int plane, uint32_t levels = 1);
     bool begin_frame();
     void flush_list();
+    // V15: submit the commands recorded so far in this slot without ending the
+    // frame, so the GPU starts the EFB work while the game is still producing it.
+    void submit_chunk();
+    bool chunkOn_ = true;          // settings.ini chunk=0 restores end-of-frame submission
+    // V19: specialised TEV shaders (tev_spec.h, shaders/spec_keys.txt). settings.ini spec=0
+    // keeps the generic shaders.
+    bool specOn_ = true;
+    std::vector<DkShader> specShaders_[2];  // [1] = with fog, like every [2] below
+    std::unordered_map<uint64_t, uint32_t> specIndex_;
+    fepor_spec::Key lastSpecKey_;
+    DkShader const* lastSpec_ = nullptr;
+    bool lastSpecValid_ = false;
+    uint64_t gpuDisplayWaitNs_ = 0;  // GPU wait for the swap image, last measured frame
+    bool lastSpecFog_ = false;
+    std::unordered_set<uint64_t> specMissSeen_;
+    uint64_t specDraws_ = 0, specMisses_ = 0;
+    struct DrawTraits {
+        StateKey key{};
+        uint32_t keyWords = 0, serial = 0, stages = 0, nuv = 0, usedMaps = 0;
+        uint32_t fastMode = 0, tevKind = 0, shaderKind = 0;
+        uint32_t specEfb = ~0u;  // framebuffer-copy maps lastSpec_ was chosen for
+        bool shadow = false, valid = false;
+    };
+    DrawTraits traits_;
+    // Texture handles and scales of the last map draw (serial 0 = none).
+    struct TexRun {
+        uint32_t serial = 0, used = 0, mips = 0;
+        uint64_t uid[8] = {};
+        DkResHandle handles[8] = {};
+        float tex[8][4] = {};
+        bool matches(const Event& ev) const {
+            if (serial == 0 || used != ev.used_tex) return false;
+            for (int m = 0; m < 8; m++) {
+                if (!(used & (1u << m))) continue;
+                if (ev.efb_tex[m] >= 0 || !ev.snap[m] || ev.snap[m]->uid != uid[m]) return false;
+            }
+            return true;
+        }
+    } texRun_;
+    const DrawTraits& traits(const fepor::rt::GxRenderState& st);
+    DkShader const* spec_shader(const Event& ev);
+    uint32_t chunkDraws_ = 0;
+    static constexpr uint32_t kChunkDraws = 128;
     bool reserve(uint32_t ubo_bytes, uint32_t vtx_bytes);
     void flush_data(Slot& s);
     void bind_efb_targets(DkCmdBuf cb);
@@ -458,16 +557,28 @@ private:
     DkQueue queue = nullptr;
     DkMemBlock codeMem_ = nullptr, miscMem_ = nullptr, swapMem_ = nullptr;
     uint32_t codeUsed_ = 0;
-    // DKSH control blocks loaded from the SD shader cache: deko3d keeps the
-    // DkShaderMaker::control pointer for the shader lifetime, so the payload
-    // buffers must stay alive (the embedded kDksh_* arrays are static).
-    std::vector<std::vector<unsigned char>> shaderCacheBufs_;
-    uint32_t shaderCacheHits_ = 0, shaderCacheWrites_ = 0, shaderCacheFails_ = 0;
     DkGpuAddr miscGpu_ = 0;
     uint8_t* miscCpu_ = nullptr;
     ImagePool imgPool_, efbPool_, copyPool_;
-    DkShader vsFepor_{}, vsFepor1_{}, vsQuad_{}, fsFepor_{}, fsFepor1_{}, fsFeporFast_{}, fsShadow_{}, fsCopy_{}, fsPresent_{}, fsOverlay_{};
-    DkShader fsTev5_{}, fsTev4_{}, fsTev3_{}, fsTev2_{};
+    DkShader vsMap_[2]{}, rigid5_[2]{}, affineFs_[2][4]{};
+    uint64_t rigidCount_=0, affineCount_=0;
+    uint64_t longestWait_=0;
+    // V7 GPU timing (nanoseconds), read back after each slot fence.
+    uint64_t gpuBusyNs_=0, gpuPresentNs_=0, gpuPeakNs_=0, gpuLastEnd_=0;
+    uint64_t gpuWorkNs_=0, gpuWorkPeakNs_=0;  // V23
+    uint32_t gpuFrames_=0, gpuSplit_=0;
+    bool gameFrameOpen_=false;
+    DkMemBlock tsMem_=nullptr;
+    const uint8_t* tsCpu_=nullptr;
+    DkGpuAddr tsGpu_=0;
+    DkGpuAddr ts_addr(const Slot& s, uint32_t i) const {
+        return tsGpu_ + kTsSlotBytes * (uint32_t)(&s - slots_) + 16u * i;
+    }
+    void read_gpu_timing(Slot& s);
+    DkShader vsFepor_[2]{}, vsFepor1_{}, vsQuad_{}, fsFepor_[2]{}, fsFepor1_[2]{}, fsFeporFast_[2]{}, fsShadow_[2]{}, fsCopy_{}, fsPresent_{}, fsOverlay_{};
+    DkShader directFs_[2][4]{};
+    DkShader direct3b_[2]{};
+    DkShader fsTev5_[2]{}, fsTev4_[2]{}, fsTev3_[2]{}, fsTev2_[2]{};
 
     DkImage efbColor_{}, efbDepth_{}, whiteImg_{};
     DkImageView efbColorView_{}, efbDepthView_{}, whiteView_{};
@@ -476,9 +587,45 @@ private:
     DkImageView overlayView_{};
     std::vector<uint8_t> overlayPixels_;
     uint32_t overlayRevision_ = 0;
-    bool overlayDirty_ = false;
+    bool overlayDirty_ = false, smallOverlay_=false, overlayVisible_=false;
+    bool overlayBig_ = false, overlayDocked_ = false;
+    MenuImage overlaySize_{};
 
-    int resIndex_ = 0;
+    bool nativeMovie_=false;
+    unsigned panelEdges_=0;
+    bool unitEdge_=false;
+    bool unitLast_=false;
+    unsigned faceMatches_=0;
+    uint64_t photoDraws_=0, directDraws_=0, directHits_=0;
+    unsigned widePacked_=0, wideMulti_=0, wideLeft_=0, wideRight_=0, wideCells_=0;
+    // V7 battle dialogue: mid-size unshifted panels (the dialogue box) from
+    // this frame and the previous one; small cells inside them never shift.
+    struct WidePanel { float l, r, t, b; };
+    static constexpr uint32_t kWidePanels = 16;
+    WidePanel widePanels_[2][kWidePanels]{};
+    uint32_t widePanelN_[2]{}, widePanelCur_=0;
+    uint64_t wideKeptRun_=0, wideKeptPanel_=0;
+    void wide_adjust(WideCell& cell, bool runFixed);
+    bool wideBattle_=false;   // last frame showed the battle gauges
+    bool battleHud_=false;    // V38: this frame has drawn a piece of them
+    // V38: map windows (menus, item lists, unit panel, stats, forecast, place
+    // name) move to the side of the screen they are on, with their contents.
+    struct SideWindow { float l, r, t, b, edge, shift; };
+    static constexpr uint32_t kSideWindows = 24;
+    SideWindow side_[kSideWindows]{};
+    uint32_t sideN_=0;
+    bool sideWas_=false;
+    void side_adjust(WideCell& cell, const GxVertex* v, const fepor::rt::GxRenderState& st,
+                     const fepor::rt::GxTextureDesc* tex, int count);
+    // V27 map talk: the top box (portrait left) and the bottom box (portrait
+    // right) keep their 4:3 places; anchor them to the screen sides instead.
+    bool talkLeft_=false, talkRight_=false;
+    float talkLeftR_=0, talkRightL_=0;
+    uint64_t talkShifted_=0, talkGrown_=0;
+    void talk_adjust(WideCell& cell, const GxVertex* v, const fepor::rt::GxRenderState& st,
+                     int count, bool panelCandidate);
+    float copyGuestX_[kCopySlots] = {}, copyGuestW_[kCopySlots] = {};
+    int resIndex_ = 1;
     uint32_t copyImgW_ = 0, copyImgH_ = 0;  // copy image canvas in EFB pixels
     uint32_t efbW_ = 640;
     uint32_t efbH_ = 528;
@@ -496,16 +643,26 @@ private:
     DkImage swapImg_[kSwapImages]{};
     uint32_t width_ = 0, height_ = 0;
 
+    // One private Y/U/V set per fenced frame slot. Never expose mutable
+    // descriptors to either immutable snapshot cache.
+    struct MoviePlane { uint32_t off, id; uint32_t w=0, h=0; };
+    MoviePlane planes_[kFrames][3] = {};
+    uint32_t planeMask_ = 0;
     uint32_t nextDesc_ = kDescTexBase;
     bool needTexReset_ = false;
+    int textureMode_=0;
+    MovieFilm film_;
     struct GpuTex {
         uint32_t desc = 0;
         std::shared_ptr<const TexSnap> keep;
+        uint32_t levels = 1;
     };
     std::unordered_map<uint64_t, GpuTex> texMap_;
     // Direct-mapped front cache for texMap_ (texture snapshot id -> descriptor).
     uint64_t texUidKey_[256] = {};
     uint32_t texUidDesc_[256] = {};
+    uint64_t meshInput_=0,meshRepeat_=0,meshHidden_=0,meshIndexed_=0,meshRejected_=0;
+    uint32_t mapDraws_ = 0, mapHits_ = 0;
     uint32_t texImages_ = 0;
 
     Slot slots_[kFrames]{};
@@ -522,20 +679,24 @@ private:
     uint64_t texUploadBytes_ = 0;
     uint64_t copyClobbers_ = 0, texResets_ = 0;
     uint64_t texHits_ = 0, windowTex_ = 0, movieDraws_ = 0;
+    uint64_t mipTex_ = 0, mipDraws_ = 0;  // V9 stats
+    // V9: level count of each cached descriptor (0/1 = single level).
+    uint8_t descLevels_[4096] = {};
     uint64_t fastDraws_ = 0, oneDraws_ = 0, shadowDraws_ = 0, genDraws_ = 0, tevDraws_ = 0;
-    int texDbg_ = 0;
     uint64_t statTick_ = 0;
     uint64_t statSwitches_ = 0;
     bool warnedUbo_ = false, warnedStage_ = false, warnedImg_ = false;
-    int uiDbg_ = 0;
 };
 
 void Renderer::update_efb_dims() {
-    const uint32_t scale = efb_scale(resIndex_);
-    efbW_ = (uint32_t)fepor::rt::kEfbW * scale;
-    efbH_ = (uint32_t)fepor::rt::kEfbH * scale;
-    efbWf_ = (float)efbW_;
-    efbHf_ = (float)efbH_;
+    const auto grid = nativeGrid(resIndex_);
+    // The viewport is fractional, the allocation rounds up. The visible
+    // 608x448 region ends exactly on a physical pixel boundary.
+    efbW_ = (640u*grid.w + 607u)/608u;
+    efbH_ = (528u*grid.h + 447u)/448u;
+    efbWf_ = (640.0f*grid.w)/608.0f;
+    efbHf_ = (528.0f*grid.h)/448.0f;
+    fepor::rt::log_printf("wide: native visible %dx%d, backing %ux%u\n",grid.w,grid.h,efbW_,efbH_);
 }
 
 uint32_t Renderer::efb_pool_size() const {
@@ -553,6 +714,12 @@ uint32_t Renderer::copy_pool_size() const {
 }
 
 bool Renderer::create() {
+
+    chunkOn_ = menu_state().chunk.load() != 0;
+    specOn_ = menu_state().spec.load() != 0;
+    fepor::rt::log_printf("submit-v15: %s\n", chunkOn_ ? "EFB work submitted in 128-draw chunks and before the image acquire"
+                                                       : "end-of-frame submission (chunk=0)");
+
     DkDeviceMaker dm;
     dkDeviceMakerDefaults(&dm);
     dm.cbDebug = dk_debug;
@@ -595,7 +762,7 @@ bool Renderer::create() {
     }
     miscGpu_ = dkMemBlockGetGpuAddr(miscMem_);
     miscCpu_ = (uint8_t*)dkMemBlockGetCpuAddr(miscMem_);
-    resIndex_ = menu_state().resolution.load();
+    resIndex_ = display_target();
     update_efb_dims();
     const uint32_t efbMem = efb_pool_size();
     copyImgW_ = efbW_;
@@ -614,27 +781,81 @@ bool Renderer::create() {
                  (double)efbMem / 1048576.0, (double)copyMem / 1048576.0);
 
     codeUsed_ = 0;
-    shaderCacheBufs_.clear();
-    shaderCacheHits_ = shaderCacheWrites_ = shaderCacheFails_ = 0;
-    if (!load_cached_shader("fepor.vert", fepor_nx::kDksh_fepor_vert, fepor_nx::kDksh_fepor_vert_size, vsFepor_) ||
+    bool enableMap = true;
+    if (FILE* disable = std::fopen("sdmc:/switch/fepor-nx/cpu-map.flag", "rb")) {
+        std::fclose(disable);
+        enableMap = false;
+    }
+    if (enableMap)
+        enableMap = load_cached_shader("map.vert", fepor_nx::kDksh_map_vert,
+                                       fepor_nx::kDksh_map_vert_size, vsMap_[0]) &&
+                    load_cached_shader("fog map.vert", fepor_nx::kDksh_map_vert_fog,
+                                       fepor_nx::kDksh_map_vert_fog_size, vsMap_[1]);
+    fepor::rt::gpuMapEnabled.store(enableMap);
+    fepor::rt::log_printf("map transform: %s\n", enableMap ? "GPU" : "CPU");
+    if (!load_cached_shader("fepor.vert", fepor_nx::kDksh_fepor_vert, fepor_nx::kDksh_fepor_vert_size, vsFepor_[0]) ||
+        !load_cached_shader("fog fepor.vert", fepor_nx::kDksh_fepor_vert_fog, fepor_nx::kDksh_fepor_vert_fog_size, vsFepor_[1]) ||
         !load_cached_shader("fepor1.vert", fepor_nx::kDksh_fepor1_vert, fepor_nx::kDksh_fepor1_vert_size, vsFepor1_) ||
         !load_cached_shader("quad.vert", fepor_nx::kDksh_quad_vert, fepor_nx::kDksh_quad_vert_size, vsQuad_) ||
-        !load_cached_shader("fepor.frag", fepor_nx::kDksh_fepor_frag, fepor_nx::kDksh_fepor_frag_size, fsFepor_) ||
-        !load_cached_shader("fepor1.frag", fepor_nx::kDksh_fepor1_frag, fepor_nx::kDksh_fepor1_frag_size, fsFepor1_) ||
-        !load_cached_shader("fepor_fast.frag", fepor_nx::kDksh_fepor_fast_frag, fepor_nx::kDksh_fepor_fast_frag_size, fsFeporFast_) ||
-        !load_cached_shader("fepor_shadow.frag", fepor_nx::kDksh_fepor_shadow_frag, fepor_nx::kDksh_fepor_shadow_frag_size, fsShadow_) ||
-        !load_cached_shader("fepor_tev5.frag", fepor_nx::kDksh_fepor_tev5_frag, fepor_nx::kDksh_fepor_tev5_frag_size, fsTev5_) ||
-        !load_cached_shader("fepor_tev4.frag", fepor_nx::kDksh_fepor_tev4_frag, fepor_nx::kDksh_fepor_tev4_frag_size, fsTev4_) ||
-        !load_cached_shader("fepor_tev3.frag", fepor_nx::kDksh_fepor_tev3_frag, fepor_nx::kDksh_fepor_tev3_frag_size, fsTev3_) ||
-        !load_cached_shader("fepor_tev2.frag", fepor_nx::kDksh_fepor_tev2_frag, fepor_nx::kDksh_fepor_tev2_frag_size, fsTev2_) ||
+        !load_cached_shader("fepor.frag", fepor_nx::kDksh_fepor_frag, fepor_nx::kDksh_fepor_frag_size, fsFepor_[0]) ||
+        !load_cached_shader("fog fepor.frag", fepor_nx::kDksh_fepor_frag_fog, fepor_nx::kDksh_fepor_frag_fog_size, fsFepor_[1]) ||
+        !load_cached_shader("fepor1.frag", fepor_nx::kDksh_fepor1_frag, fepor_nx::kDksh_fepor1_frag_size, fsFepor1_[0]) ||
+        !load_cached_shader("fog fepor1.frag", fepor_nx::kDksh_fepor1_frag_fog, fepor_nx::kDksh_fepor1_frag_fog_size, fsFepor1_[1]) ||
+        !load_cached_shader("fepor_fast.frag", fepor_nx::kDksh_fepor_fast_frag, fepor_nx::kDksh_fepor_fast_frag_size, fsFeporFast_[0]) ||
+        !load_cached_shader("fog fepor_fast.frag", fepor_nx::kDksh_fepor_fast_frag_fog, fepor_nx::kDksh_fepor_fast_frag_fog_size, fsFeporFast_[1]) ||
+        !load_cached_shader("fepor_shadow.frag", fepor_nx::kDksh_fepor_shadow_frag, fepor_nx::kDksh_fepor_shadow_frag_size, fsShadow_[0]) ||
+        !load_cached_shader("fog fepor_shadow.frag", fepor_nx::kDksh_fepor_shadow_frag_fog, fepor_nx::kDksh_fepor_shadow_frag_fog_size, fsShadow_[1]) ||
+        !load_cached_shader("rigid5.vert", fepor_nx::kDksh_rigid5, fepor_nx::kDksh_rigid5_size, rigid5_[0]) ||
+        !load_cached_shader("fog rigid5.vert", fepor_nx::kDksh_rigid5_fog, fepor_nx::kDksh_rigid5_fog_size, rigid5_[1]) ||
+        !load_cached_shader("affine2.frag", fepor_nx::kDksh_affine2, fepor_nx::kDksh_affine2_size, affineFs_[0][0]) ||
+        !load_cached_shader("fog affine2.frag", fepor_nx::kDksh_affine2_fog, fepor_nx::kDksh_affine2_fog_size, affineFs_[1][0]) ||
+        !load_cached_shader("affine3.frag", fepor_nx::kDksh_affine3, fepor_nx::kDksh_affine3_size, affineFs_[0][1]) ||
+        !load_cached_shader("fog affine3.frag", fepor_nx::kDksh_affine3_fog, fepor_nx::kDksh_affine3_fog_size, affineFs_[1][1]) ||
+        !load_cached_shader("affine4.frag", fepor_nx::kDksh_affine4, fepor_nx::kDksh_affine4_size, affineFs_[0][2]) ||
+        !load_cached_shader("fog affine4.frag", fepor_nx::kDksh_affine4_fog, fepor_nx::kDksh_affine4_fog_size, affineFs_[1][2]) ||
+        !load_cached_shader("affine5.frag", fepor_nx::kDksh_affine5, fepor_nx::kDksh_affine5_size, affineFs_[0][3]) ||
+        !load_cached_shader("fog affine5.frag", fepor_nx::kDksh_affine5_fog, fepor_nx::kDksh_affine5_fog_size, affineFs_[1][3]) ||
+        !load_cached_shader("direct_2.frag", fepor_nx::kDksh_direct_2, fepor_nx::kDksh_direct_2_size, directFs_[0][0]) ||
+        !load_cached_shader("fog direct_2.frag", fepor_nx::kDksh_direct_2_fog, fepor_nx::kDksh_direct_2_fog_size, directFs_[1][0]) ||
+        !load_cached_shader("direct_3.frag", fepor_nx::kDksh_direct_3, fepor_nx::kDksh_direct_3_size, directFs_[0][1]) ||
+        !load_cached_shader("fog direct_3.frag", fepor_nx::kDksh_direct_3_fog, fepor_nx::kDksh_direct_3_fog_size, directFs_[1][1]) ||
+        !load_cached_shader("direct_4.frag", fepor_nx::kDksh_direct_4, fepor_nx::kDksh_direct_4_size, directFs_[0][2]) ||
+        !load_cached_shader("fog direct_4.frag", fepor_nx::kDksh_direct_4_fog, fepor_nx::kDksh_direct_4_fog_size, directFs_[1][2]) ||
+        !load_cached_shader("direct_5.frag", fepor_nx::kDksh_direct_5, fepor_nx::kDksh_direct_5_size, directFs_[0][3]) ||
+        !load_cached_shader("fog direct_5.frag", fepor_nx::kDksh_direct_5_fog, fepor_nx::kDksh_direct_5_fog_size, directFs_[1][3]) ||
+        !load_cached_shader("direct_3b.frag", fepor_nx::kDksh_direct_3b, fepor_nx::kDksh_direct_3b_size, direct3b_[0]) ||
+        !load_cached_shader("fog direct_3b.frag", fepor_nx::kDksh_direct_3b_fog, fepor_nx::kDksh_direct_3b_fog_size, direct3b_[1]) ||
+        !load_cached_shader("fepor_tev5.frag", fepor_nx::kDksh_fepor_tev5_frag, fepor_nx::kDksh_fepor_tev5_frag_size, fsTev5_[0]) ||
+        !load_cached_shader("fog fepor_tev5.frag", fepor_nx::kDksh_fepor_tev5_frag_fog, fepor_nx::kDksh_fepor_tev5_frag_fog_size, fsTev5_[1]) ||
+        !load_cached_shader("fepor_tev4.frag", fepor_nx::kDksh_fepor_tev4_frag, fepor_nx::kDksh_fepor_tev4_frag_size, fsTev4_[0]) ||
+        !load_cached_shader("fog fepor_tev4.frag", fepor_nx::kDksh_fepor_tev4_frag_fog, fepor_nx::kDksh_fepor_tev4_frag_fog_size, fsTev4_[1]) ||
+        !load_cached_shader("fepor_tev3.frag", fepor_nx::kDksh_fepor_tev3_frag, fepor_nx::kDksh_fepor_tev3_frag_size, fsTev3_[0]) ||
+        !load_cached_shader("fog fepor_tev3.frag", fepor_nx::kDksh_fepor_tev3_frag_fog, fepor_nx::kDksh_fepor_tev3_frag_fog_size, fsTev3_[1]) ||
+        !load_cached_shader("fepor_tev2.frag", fepor_nx::kDksh_fepor_tev2_frag, fepor_nx::kDksh_fepor_tev2_frag_size, fsTev2_[0]) ||
+        !load_cached_shader("fog fepor_tev2.frag", fepor_nx::kDksh_fepor_tev2_frag_fog, fepor_nx::kDksh_fepor_tev2_frag_fog_size, fsTev2_[1]) ||
         !load_cached_shader("efb_copy.frag", fepor_nx::kDksh_efb_copy_frag, fepor_nx::kDksh_efb_copy_frag_size, fsCopy_) ||
         !load_cached_shader("present.frag", fepor_nx::kDksh_present_frag, fepor_nx::kDksh_present_frag_size, fsPresent_) ||
         !load_cached_shader("overlay.frag", fepor_nx::kDksh_overlay_frag, fepor_nx::kDksh_overlay_frag_size, fsOverlay_)) {
         fepor::rt::log_printf("render: shader load failed\n");
         return false;
     }
-    fepor::rt::log_printf("render: shaders ok (cache %s: %u hit, %u written, %u failed)\n", kShaderCacheDir,
-                 (unsigned)shaderCacheHits_, (unsigned)shaderCacheWrites_, (unsigned)shaderCacheFails_);
+    fepor::rt::log_printf("render: shaders ok (embedded DKSH, no SD shader I/O)\n");
+    if (specOn_) {
+        for (auto& set : specShaders_) set.resize(fepor_nx::kSpecShaderCount);
+        uint32_t loaded = 0;
+        for (uint32_t i = 0; i < fepor_nx::kSpecShaderCount; i++) {
+            const auto& e = fepor_nx::kSpecShaders[i];
+            if (load_shader_bytes(e.data[0], e.size[0], specShaders_[0][i]) &&
+                load_shader_bytes(e.data[1], e.size[1], specShaders_[1][i])) {
+                specIndex_.emplace(e.hash, i);
+                loaded++;
+            }
+        }
+        fepor::rt::log_printf("spec-v19: %u of %u specialised TEV shaders loaded (code %u KB)\n", loaded,
+                              (unsigned)fepor_nx::kSpecShaderCount, (unsigned)(codeUsed_ >> 10));
+    } else {
+        fepor::rt::log_printf("spec-v19: off (settings.ini spec=0), generic TEV shaders\n");
+    }
     if (!create_efb()) {
         fepor::rt::log_printf("render: EFB targets creation failed\n");
         return false;
@@ -644,13 +865,12 @@ bool Renderer::create() {
         return false;
     }
     fepor::rt::log_printf("render: EFB ok\n");
-    if (!overlayPool_.create(device_, 1u << 20) ||
-        !overlayPool_.make(device_, DkImageFormat_RGBA8_Unorm, 0, kMenuTextureW, kMenuTextureH, overlayImg_,
+    if (!overlayPool_.create(device_, 4u << 20) ||
+        !overlayPool_.make(device_, DkImageFormat_RGBA8_Unorm, 0, kMenuMaxW, kMenuMaxH, overlayImg_,
                            overlayView_)) {
         fepor::rt::log_printf("render: overlay image failed\n");
         return false;
     }
-    overlayPixels_.resize((size_t)kMenuTextureW * kMenuTextureH * 4);
 
     for (uint32_t i = 0; i < kFrames; i++) {
         Slot& s = slots_[i];
@@ -666,6 +886,18 @@ bool Renderer::create() {
         if (!s.cb || !s.cmdMem || !s.dataMem) {
             fepor::rt::log_printf("render: frame slot %u failed\n", (unsigned)i);
             return false;
+        }
+        if (i == 0) {
+            // V7 GPU timing reports. Optional: frames render without them.
+            dkMemBlockMakerDefaults(&m, device_, kTsMemSize);
+            m.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+            tsMem_ = dkMemBlockCreate(&m);
+            if (tsMem_) {
+                tsCpu_ = (const uint8_t*)dkMemBlockGetCpuAddr(tsMem_);
+                tsGpu_ = dkMemBlockGetGpuAddr(tsMem_);
+            } else {
+                fepor::rt::log_printf("render: GPU timing block unavailable\n");
+            }
         }
         s.cpu = (uint8_t*)dkMemBlockGetCpuAddr(s.dataMem);
         s.gpu = dkMemBlockGetGpuAddr(s.dataMem);
@@ -701,6 +933,7 @@ void Renderer::destroy() {
         }
         if (s.dataMem) {
             dkMemBlockDestroy(s.dataMem);
+            if (tsMem_ && &s == &slots_[0]) { dkMemBlockDestroy(tsMem_); tsMem_ = nullptr; }
             s.dataMem = nullptr;
         }
     }
@@ -736,62 +969,99 @@ void Renderer::destroy() {
         dkDeviceDestroy(device_);
         device_ = nullptr;
     }
-    shaderCacheBufs_.clear();
 }
 
-// Load one shader from the SD cache folder when its valid cache file matches
-// this build's embedded DKSH bytes; otherwise write (or refresh) the cache file
-// from the embedded copy. A missing SD card or a read-only folder only counts
-// a failed write; the embedded shader is still used.
+// The build already embeds precompiled DKSH with static lifetime.
 bool Renderer::load_cached_shader(const char* name, const unsigned char* data, uint32_t size, DkShader& out) {
-    const uint64_t hash = shader_hash(data, size);
-    char path[192];
-    std::snprintf(path, sizeof path, "%s/%s.dksh", kShaderCacheDir, name);
-    if (FILE* f = std::fopen(path, "rb")) {
-        ShaderCacheHeader h{};
-        bool ok = std::fread(&h, 1, sizeof h, f) == sizeof h && h.magic == kShaderCacheMagic &&
-                  h.version == kShaderCacheVersion && h.size == size && h.hash == hash;
-        if (ok) {
-            shaderCacheBufs_.emplace_back((size_t)size);
-            std::vector<unsigned char>& buf = shaderCacheBufs_.back();
-            // Hash the bytes actually read: a damaged payload must fall back
-            // to the embedded copy, not load half-valid code.
-            ok = std::fread(buf.data(), 1, size, f) == size && shader_hash(buf.data(), size) == hash;
-            if (ok) {
-                DkshHeader dh{};
-                ok = size >= sizeof dh;
-                if (ok) std::memcpy(&dh, buf.data(), sizeof dh);
-                ok = ok && dh.magic == kDkshMagic && dh.control_sz >= sizeof dh &&
-                     (uint64_t)dh.control_sz + dh.code_sz <= size && load_shader_bytes(buf.data(), size, out);
-            }
-            if (!ok) shaderCacheBufs_.pop_back();
-        }
-        std::fclose(f);
-        if (ok) {
-            shaderCacheHits_++;
-            return true;
-        }
+    if (load_shader_bytes(data, size, out)) return true;
+    fepor::rt::log_printf("render: invalid embedded shader %s\n", name);
+    return false;
+}
+
+// Everything on_draw needs that depends only on the render state. Consecutive
+// draws often share one state, so this is derived once per state serial.
+const Renderer::DrawTraits& Renderer::traits(const fepor::rt::GxRenderState& st) {
+    DrawTraits& t = traits_;
+    if (t.valid && t.serial == st.serial) return t;
+    t.valid = true;
+    t.serial = st.serial;
+    t.specEfb = ~0u;
+    t.stages = std::min<uint32_t>(st.num_tev_stages, 16);
+    t.nuv = t.usedMaps = 0;
+    for (uint32_t n = 0; n < t.stages; n++) {
+        if (!st.tev[n].tex_enable) continue;
+        t.nuv = std::max<uint32_t>(t.nuv, (uint32_t)(st.tev[n].texcoord & 7) + 1);
+        t.usedMaps |= 1u << (st.tev[n].texmap & 7);
     }
-    auto write_at = [&](const char* to) {
-        FILE* f = std::fopen(to, "wb");
-        if (!f) return false;
-        const ShaderCacheHeader h{kShaderCacheMagic, kShaderCacheVersion, 0, size, 0, hash};
-        bool ok = std::fwrite(&h, 1, sizeof h, f) == sizeof h && std::fwrite(data, 1, size, f) == size;
-        if (std::fclose(f) != 0) ok = false;
-        return ok;
-    };
-    // Write the cache file through a temporary name so a power loss cannot
-    // leave a half-written file that would fail the hash check on every boot.
-    const std::string tmp = std::string(path) + ".tmp";
-    bool written = false;
-    if (write_at(tmp.c_str())) {
-        if (std::rename(tmp.c_str(), path) == 0) written = true;
-        else std::remove(tmp.c_str());
+    const bool one = t.stages == 1;
+    t.fastMode = one ? fast_mode_for(st) : 0;
+    t.shadow = t.stages == 2 && is_shadow_2stage(st);
+    // 4 = tev5, 5 = tev4, 6 = tev3, 7 = tev2 (specialised multi-stage shaders)
+    t.tevKind = 0;
+    if (!one && !t.shadow && swap0_identity(st)) {
+        if (t.stages == 5 && is_tev5(st)) t.tevKind = 4;
+        else if (t.stages == 4 && is_tev4(st)) t.tevKind = 5;
+        else if (t.stages == 3 && is_tev3(st)) t.tevKind = 6;
+        else if (t.stages == 3 && is_tev3b(st)) t.tevKind = 8;  // direct path only
+        else if (t.stages == 2 && is_tev2(st)) t.tevKind = 7;
     }
-    if (!written) written = write_at(path);  // no rename support (or the temporary file failed)
-    if (written) shaderCacheWrites_++;
-    else shaderCacheFails_++;
-    return load_shader_bytes(data, size, out);
+    t.shaderKind = t.fastMode ? 2u : one ? 1u : t.shadow ? 3u : t.tevKind;
+    uint32_t* kw = t.key.w;
+    *kw++ = t.stages;
+    *kw++ = t.fastMode;
+    *kw++ = st.alpha_compare;
+    for (int r = 0; r < 4; r++)
+        for (int k = 0; k < 4; k++) *kw++ = (uint32_t)st.tev_regs[r][k];
+    for (int r = 0; r < 4; r++) *kw++ = pack4(st.konst[r][0], st.konst[r][1], st.konst[r][2], st.konst[r][3]);
+    for (int r = 0; r < 4; r++) *kw++ = pack4(st.swaps[r][0], st.swaps[r][1], st.swaps[r][2], st.swaps[r][3]);
+    for (uint32_t n = 0; n < t.stages; n++) {
+        const GxTevStage& ts = st.tev[n];
+        *kw++ = ts.color_env;
+        *kw++ = ts.alpha_env;
+        *kw++ = pack4(ts.texmap, ts.texcoord, ts.tex_enable, ts.chan);
+        *kw++ = pack4(ts.konst_color, ts.konst_alpha, 0, 0);
+    }
+    t.keyWords = (uint32_t)(kw - t.key.w);
+    return t;
+}
+
+DkShader const* Renderer::spec_shader(const Event& ev) {
+    // The key depends on the state and on which maps sample a framebuffer copy.
+    uint32_t efb = 0;
+    for (int m = 0; m < 8; m++) efb |= (ev.efb_tex[m] >= 0 ? 1u : 0u) << m;
+    if (traits_.specEfb == efb) {
+        if (lastSpec_) specDraws_++;
+        else specMisses_++;
+        return lastSpec_;
+    }
+    traits_.specEfb = efb;
+    const bool fog = ev.state->fog.on();
+    fepor_spec::Key key;
+    fepor_spec::make_key(*ev.state, ev.used_tex, ev.efb_tex, key);
+    if (!lastSpecValid_ || fog != lastSpecFog_ || !key.same(lastSpecKey_)) {
+        lastSpecFog_ = fog;
+        lastSpec_ = nullptr;
+        const auto it = specIndex_.find(key.hash);
+        if (it != specIndex_.end()) {
+            const auto& e = fepor_nx::kSpecShaders[it->second];
+            bool same = e.n == key.n;
+            for (uint32_t i = 0; same && i < key.n; i++) same = e.words[i] == key.w[i];
+            if (same) lastSpec_ = &specShaders_[fog ? 1 : 0][it->second];
+        }
+        if (!lastSpec_ && specMissSeen_.size() < 64 && specMissSeen_.insert(key.hash).second) {
+            // One line per new configuration, so the next build can include it.
+            char t[600];
+            int at = 0;
+            for (uint32_t i = 0; i < key.n && at < (int)sizeof t - 12; i++)
+                at += std::snprintf(t + at, sizeof t - (size_t)at, i ? ".%x" : "%x", key.w[i]);
+            fepor::rt::log_printf("spec-miss-v19: %s\n", t);
+        }
+        lastSpecKey_ = key;
+        lastSpecValid_ = true;
+    }
+    if (lastSpec_) specDraws_++;
+    else specMisses_++;
+    return lastSpec_;
 }
 
 bool Renderer::load_shader_bytes(const unsigned char* data, uint32_t size, DkShader& out) {
@@ -876,19 +1146,19 @@ bool Renderer::init_descriptors() {
     put_img(kDescOverlay, overlayView_);
     for (int ws = 0; ws < 3; ws++) {
         for (int wt = 0; wt < 3; wt++) {
-            for (int lin = 0; lin < 2; lin++) {
+            for (int lin = 0; lin < 2; lin++) for (int mip = 0; mip < 3; mip++) {
                 DkSampler s;
                 dkSamplerDefaults(&s);
                 s.minFilter = lin ? DkFilter_Linear : DkFilter_Nearest;
                 s.magFilter = lin ? DkFilter_Linear : DkFilter_Nearest;
-                s.mipFilter = DkMipFilter_None;
+                s.mipFilter = mip == 2 ? DkMipFilter_Linear : mip == 1 ? DkMipFilter_Nearest : DkMipFilter_None;
                 const DkWrapMode modes[3] = {DkWrapMode_ClampToEdge, DkWrapMode_Repeat, DkWrapMode_MirroredRepeat};
                 s.wrapMode[0] = modes[ws];
                 s.wrapMode[1] = modes[wt];
                 s.wrapMode[2] = DkWrapMode_Repeat;
                 DkSamplerDescriptor sd;
                 dkSamplerDescriptorInitialize(&sd, &s);
-                const uint32_t id = (uint32_t)((ws * 3 + wt) * 2 + lin);
+                const uint32_t id = (uint32_t)((ws * 3 + wt) * 2 + lin) + 18u * (uint32_t)mip;
                 dkCmdBufPushData(cb, miscGpu_ + kMiscSamplerSet + id * kDescSize, &sd, kDescSize);
             }
         }
@@ -905,9 +1175,9 @@ bool Renderer::init_descriptors() {
 
 bool Renderer::create_swapchain() {
     NWindow* const nw = nwindowGetDefault();
-    const AppletOperationMode mode = appletGetOperationMode();
-    width_ = mode == AppletOperationMode_Console ? 1920 : 1280;
-    height_ = mode == AppletOperationMode_Console ? 1080 : 720;
+    const auto output=nativeGrid(resIndex_);
+    width_=output.w;
+    height_=output.h;
     if (R_FAILED(nwindowSetDimensions(nw, width_, height_))) {
         fepor::rt::log_printf("render: nwindowSetDimensions(%ux%u) failed\n", (unsigned)width_, (unsigned)height_);
     }
@@ -1019,6 +1289,7 @@ void Renderer::invalidate_draw_cache(Slot& s) {
     s.keyZm = 0xFFFFFFFFu;
     s.hasScissor = false;
     s.hasStBind = false;
+    s.hasFogBind = false;
     s.hasStateKey = false;  // the canvas size in the state block may have changed
     s.hasVp = false;
     s.hasVpBind = false;
@@ -1027,11 +1298,19 @@ void Renderer::invalidate_draw_cache(Slot& s) {
 
 void Renderer::update_menu() {
     const MenuState& ms = menu_state();
+    if(ms.save.load(std::memory_order_acquire) && menu_state().save.exchange(false))menu_save();
     const uint32_t rev = ms.revision.load(std::memory_order_relaxed);
-    if (rev == overlayRevision_) return;
+    const bool big = height_ > 720, isDocked = docked();
+    if (rev == overlayRevision_ && big == overlayBig_ && isDocked == overlayDocked_) return;
+    overlayBig_ = big;
+    overlayDocked_ = isDocked;
     overlayRevision_ = rev;
-    overlayPixels_.resize((size_t)kMenuTextureW * kMenuTextureH * 4);
-    menu_render_overlay(overlayPixels_.data());
+    const bool open=ms.open.load();
+    overlayVisible_=open || ms.counter.load();
+    if(!overlayVisible_)return;
+    smallOverlay_=!open;
+    if (overlayPixels_.empty()) overlayPixels_.resize(size_t(kMenuMaxW) * kMenuMaxH * 4);
+    overlaySize_=menu_render(overlayPixels_.data(),open,overlayBig_,overlayDocked_);
     overlayDirty_ = true;
 }
 
@@ -1064,13 +1343,38 @@ bool Renderer::begin_frame() {
         g_render_phase.store(1, std::memory_order_relaxed);
         const uint64_t fw0 = armGetSystemTick();
         dkFenceWait(&s.fence, -1);
-        fenceNs_ += armGetSystemTick() - fw0;
+        const uint64_t elapsed=armGetSystemTick()-fw0;
+        fenceNs_+=elapsed;
+        longestWait_=std::max(longestWait_,elapsed);
         g_render_phase.store(0, std::memory_order_relaxed);
     }
+    if(!menu_state().open.load() && textureMode_!=menu_state().custom.load()){
+        textureMode_=menu_state().custom.load();
+        menu_state().loaded=0;
+        needTexReset_=true;
+    }
     if (needTexReset_) reset_textures();
+    planeMask_ = 0;  // slot fence has completed
+    read_gpu_timing(s);
     dkCmdBufClear(s.cb);
     dkCmdBufAddMemory(s.cb, s.cmdMem, 0, kCmdMemSize);
+    s.tsPresent = false;
+    s.tsTop = !gameFrameOpen_;
+    s.nChunkTs = 0;
+    if (s.tsTop && tsMem_) {
+        dkCmdBufReportCounter(s.cb, DkCounter_TimestampPipelineTop, ts_addr(s, 0));
+        // V12: work counters removed (diagnostic only)
+    }
+    gameFrameOpen_ = true;
+    s.mapUsed = s.dirtyMapEnd = 0;
+    s.uboFl = s.vtxFl = s.stgFl = s.mapFl = 0;
+    chunkDraws_ = 0;
+    s.meshNumber=0;
+    ++s.meshGeneration;
+    if(s.meshCache.empty())s.meshCache.reserve(1024);
+    s.prevMapUbo = nullptr;
     s.uboUsed = s.vtxUsed = s.stagingUsed = 0;
+    for(auto& entry:s.directCache) entry.valid=false;
     DkCmdBuf cb = s.cb;
     dkCmdBufBindImageDescriptorSet(cb, miscGpu_ + kMiscImageSet, kMaxImageDescs);
     dkCmdBufBindSamplerDescriptorSet(cb, miscGpu_ + kMiscSamplerSet, kNumSamplers);
@@ -1094,6 +1398,7 @@ bool Renderer::begin_frame() {
     s.hasVp = false;
     s.hasVpBind = false;
     s.hasStBind = false;
+    s.hasFog = s.hasFogBind = false;
     s.hasShaders = false;
     s.hasAttr = false;
     s.keyCull = 0xFFFFFFFFu;
@@ -1106,10 +1411,77 @@ bool Renderer::begin_frame() {
     return true;
 }
 
+// V7: GPU time per presented frame. Called after the slot fence, so the
+// reports written by that slot's last list are complete. Maxwell timestamps
+// count 384 ticks per 625 ns (same conversion as other Switch GPU tools).
+void Renderer::read_gpu_timing(Slot& s) {
+    if (!s.tsPresent) return;
+    s.tsPresent = false;
+    const uint8_t* base = tsCpu_ + kTsSlotBytes * (uint32_t)(&s - slots_);
+    uint64_t ts[3];
+    for (int i = 0; i < 3; i++) std::memcpy(&ts[i], base + 16 * i + 8, 8);
+    auto ns = [](uint64_t t) { return t / 384u * 625u + (t % 384u) * 625u / 384u; };
+    const uint64_t end = ns(ts[2]), pre = ns(ts[1]);
+    if (!s.tsTop) {
+        ++gpuSplit_;  // the frame started in the other slot's list
+    } else {
+        const uint64_t top = std::max(ns(ts[0]), gpuLastEnd_);
+        if (end > top && end - top < 1000000000ull) {
+            const uint64_t busy = end - top;
+            gpuBusyNs_ += busy;
+            // V23: real GPU work = span minus the gaps between chunks
+            uint64_t gaps = 0;
+            for (uint32_t k = 0; k < s.nChunkTs; k++) {
+                uint64_t a, b;
+                std::memcpy(&a, base + 16 * (16 + 2 * k) + 8, 8);
+                std::memcpy(&b, base + 16 * (17 + 2 * k) + 8, 8);
+                const uint64_t ea = std::max(ns(a), top), sb = std::min(ns(b), end);
+                const uint64_t gap = sb > ea ? sb - ea : 0;
+                gaps += gap;
+                gpuDisplayWaitNs_ = gap;  // the last gap is the wait for the display image
+            }
+            const uint64_t work = busy > gaps ? busy - gaps : 0;
+            gpuWorkNs_ += work;
+            gpuWorkPeakNs_ = std::max(gpuWorkPeakNs_, work);
+            gpuPeakNs_ = std::max(gpuPeakNs_, busy);
+            if (end > pre) gpuPresentNs_ += end - pre;
+            ++gpuFrames_;
+        }
+    }
+    gpuLastEnd_ = end;
+}
+
 void Renderer::flush_data(Slot& s) {
-    if (s.uboUsed) dkMemBlockFlushCpuCache(s.dataMem, kUboOff, s.uboUsed);
-    if (s.vtxUsed) dkMemBlockFlushCpuCache(s.dataMem, kVtxOff, s.vtxUsed);
-    if (s.stagingUsed) dkMemBlockFlushCpuCache(s.dataMem, kStagingOff, s.stagingUsed);
+    // Every region is filled front to back within a frame, so only the bytes
+    // written since the previous flush need to leave the CPU cache.
+    if (s.dirtyMapEnd > s.mapFl) dkMemBlockFlushCpuCache(s.dataMem, kMapOff + s.mapFl, s.dirtyMapEnd - s.mapFl);
+    if (s.uboUsed > s.uboFl) dkMemBlockFlushCpuCache(s.dataMem, kUboOff + s.uboFl, s.uboUsed - s.uboFl);
+    if (s.vtxUsed > s.vtxFl) dkMemBlockFlushCpuCache(s.dataMem, kVtxOff + s.vtxFl, s.vtxUsed - s.vtxFl);
+    if (s.stagingUsed > s.stgFl) dkMemBlockFlushCpuCache(s.dataMem, kStagingOff + s.stgFl, s.stagingUsed - s.stgFl);
+    s.mapFl = std::max(s.mapFl, s.dirtyMapEnd);
+    s.uboFl = s.uboUsed;
+    s.vtxFl = s.vtxUsed;
+    s.stgFl = s.stagingUsed;
+}
+
+void Renderer::submit_chunk() {
+    chunkDraws_ = 0;
+    if (!frameActive_ || !chunkOn_) return;
+    Slot& s = slots_[curSlot_];
+    // GPU state carries over between lists on the queue; pending barriers stay
+    // flagged and are recorded before the next draw that needs them.
+    flush_data(s);
+    // V23: end of this chunk's work / start of the next one, so the GPU time
+    // between chunks (waiting for the game to produce more) can be subtracted.
+    const bool ts = tsMem_ && s.tsTop && s.nChunkTs < kChunkTsMax;
+    if (ts) dkCmdBufReportCounter(s.cb, DkCounter_Timestamp, ts_addr(s, 16 + 2 * s.nChunkTs));
+    DkCmdList list = dkCmdBufFinishList(s.cb);
+    dkQueueSubmitCommands(queue, list);
+    dkQueueFlush(queue);
+    if (ts) {
+        dkCmdBufReportCounter(s.cb, DkCounter_TimestampPipelineTop, ts_addr(s, 17 + 2 * s.nChunkTs));
+        s.nChunkTs++;
+    }
 }
 
 // End the current command list without presenting (frame data regions full):
@@ -1157,14 +1529,17 @@ void Renderer::reset_textures() {
     texResets_++;
     texMap_.clear();
     std::memset(texUidKey_, 0, sizeof texUidKey_);
+    std::memset(planes_, 0, sizeof planes_);
     imgPool_.used = 0;
     nextDesc_ = kDescTexBase;
+    std::memset(descLevels_, 0, sizeof descLevels_);
     needTexReset_ = false;
     texImages_ = 0;
+    texRun_.serial = 0;
     frameActive_ = false;
 }
 
-uint32_t Renderer::gpu_texture(const std::shared_ptr<const TexSnap>& snap) {
+uint32_t Renderer::gpu_texture(const std::shared_ptr<const TexSnap>& snap, int plane, uint32_t levels) {
     if (!snap || snap->w == 0 || snap->h == 0) return kDescWhite;
     if (needTexReset_ && texMap_.size() > 1600) {
         texMap_.clear();  // bound the map for long FMV streams
@@ -1184,7 +1559,12 @@ uint32_t Renderer::gpu_texture(const std::shared_ptr<const TexSnap>& snap) {
         return it->second.desc;
     }
     Slot& s = slots_[curSlot_];
-    if (nextDesc_ >= kMaxImageDescs) {
+    // A second draw in this slot must not overwrite an earlier draw.
+    MoviePlane* stream = plane >= 0 && !(planeMask_ & (1u << plane))
+        ? &planes_[curSlot_][plane] : nullptr;
+    // V38: the movies come in two sizes; an image only takes a picture of its own.
+    const bool reuse = stream && stream->id != 0 && stream->w == snap->w && stream->h == snap->h;
+    if (!reuse && nextDesc_ >= kMaxImageDescs) {
         needTexReset_ = true;
         return kDescWhite;
     }
@@ -1198,6 +1578,7 @@ uint32_t Renderer::gpu_texture(const std::shared_ptr<const TexSnap>& snap) {
         }
         return kDescWhite;
     }
+    if (stream || snap->tiled_i8 || !menu_state().mips.load()) levels = 1;
     DkImageLayoutMaker lm;
     dkImageLayoutMakerDefaults(&lm, device_);
     lm.format = DkImageFormat_RGBA8_Unorm;
@@ -1218,13 +1599,18 @@ uint32_t Renderer::gpu_texture(const std::shared_ptr<const TexSnap>& snap) {
         if (shrunk != tile) {
             lm.flags |= DkImageFlags_CustomTileSize;
             lm.tileSize = (DkTileSize)shrunk;
+            levels = 1;
         }
+    }
+    if (levels > 1) {
+        lm.mipLevels = levels;
+        lm.flags |= DkImageFlags_Usage2DEngine;
     }
     DkImageLayout layout;
     dkImageLayoutInitialize(&layout, &lm);
     const uint32_t sz = (uint32_t)dkImageLayoutGetSize(&layout);
     const uint32_t al = dkImageLayoutGetAlignment(&layout);
-    const uint32_t off = (imgPool_.used + al - 1) / al * al;
+    const uint32_t off = reuse ? stream->off : (imgPool_.used + al - 1) / al * al;
     if (off + sz > imgPool_.size) {
         needTexReset_ = true;
         if (!warnedImg_) {
@@ -1236,24 +1622,67 @@ uint32_t Renderer::gpu_texture(const std::shared_ptr<const TexSnap>& snap) {
     const uint64_t tu0 = fepor::rt::profile_ns();
     DkImage img;
     dkImageInitialize(&img, &layout, imgPool_.mem, off);
-    imgPool_.used = off + sz;
+    if (!reuse) imgPool_.used = off + sz;
     DkImageView view;
     dkImageViewDefaults(&view, &img);
     DkImageDescriptor desc;
     dkImageDescriptorInitialize(&desc, &view, false, false);
-    const uint32_t id = nextDesc_++;
+    const uint32_t id = reuse ? stream->id : nextDesc_++;
     dkCmdBufPushData(s.cb, miscGpu_ + kMiscImageSet + id * kDescSize, &desc, kDescSize);
     descDirty_ = true;
     uint8_t* dst = s.cpu + kStagingOff + st;
-    std::memcpy(dst, snap->rgba.data(), bytes);
+    if (snap->tiled_i8) {
+        const uint8_t* texels = snap->rgba.data();
+        if (plane == 0 && snap->rgba.size() >= (size_t)snap->w * snap->h && menu_state().film.load(std::memory_order_relaxed)) {
+            texels = film_.luma(snap->uid, texels, snap->w, snap->h, snap);
+            if (film_.stats.pictures == 300) {
+                fepor::rt::log_printf("movie film: of 300 pictures %u rejoined, %u smoothed\n", film_.stats.woven, film_.stats.smoothed);
+                film_.stats = {};
+            }
+        }
+        fepor::rt::decode_texture_to(dst, 1, snap->w, snap->h, texels, snap->rgba.size(), nullptr, 0);
+    }
+    else
+        std::memcpy(dst, snap->rgba.data(), bytes);
+    if(textureMode_ && plane<0 && !snap->tiled_i8 && snap->rgba.size()==bytes)
+        menu_texture(dst,snap->w,snap->h,textureMode_);
     s.stagingUsed = (uint32_t)(st + bytes);
     DkCopyBuf src{s.gpu + kStagingOff + st, 0, 0};
     DkImageRect rect{0, 0, 0, snap->w, snap->h, 1};
+    if (levels > 1) {
+        // V9: build the chain with the 2D engine (box-filtered halving), level
+        // by level, each blit reading the level the previous command wrote.
+        DkImageView lv = view;
+        lv.mipLevelCount = 1;
+        lv.mipLevelOffset = 0;
+        dkCmdBufCopyBufferToImage(s.cb, &src, &lv, &rect, 0);
+        uint32_t w = snap->w, h = snap->h;
+        for (uint32_t l = 1; l < levels; l++) {
+            const uint32_t nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+            dkCmdBufBarrier(s.cb, DkBarrier_Full, DkInvalidateFlags_Image);
+            DkImageView sv = view, dv = view;
+            sv.mipLevelOffset = (uint8_t)(l - 1); sv.mipLevelCount = 1;
+            dv.mipLevelOffset = (uint8_t)l;       dv.mipLevelCount = 1;
+            DkImageRect sr{0, 0, 0, w, h, 1}, dr{0, 0, 0, nw, nh, 1};
+            dkCmdBufBlitImage(s.cb, &sv, &sr, &dv, &dr, DkBlitFlag_FilterLinear, 0);
+            w = nw; h = nh;
+        }
+        dkCmdBufBarrier(s.cb, DkBarrier_Full, DkInvalidateFlags_Image);
+        mipTex_++;
+    } else
     dkCmdBufCopyBufferToImage(s.cb, &src, &view, &rect, 0);
     texUploadNs_ += fepor::rt::profile_ns() - tu0;
     texUploadBytes_ += bytes;
     texBarrier_ = true;
-    texMap_.emplace(snap->uid, GpuTex{id, snap});
+    if (stream) {
+        planeMask_ |= 1u << plane;
+        *stream = MoviePlane{off, id, snap->w, snap->h};
+        if (!reuse) ++texImages_;
+        ++windowTex_;
+        return id;
+    }
+    texMap_.emplace(snap->uid, GpuTex{id, snap, levels});
+    if (id < sizeof descLevels_) descLevels_[id] = (uint8_t)levels;
     texUidKey_[ucache] = snap->uid;
     texUidDesc_[ucache] = id;
     texImages_++;
@@ -1261,20 +1690,290 @@ uint32_t Renderer::gpu_texture(const std::shared_ptr<const TexSnap>& snap) {
     return id;
 }
 
+// Rectangular sprites share pages. Filter inside each cell, including
+// flipped/rotated tiles, without changing geometry or global resolution.
+// Pixel UI v1. Classify whole draws before choosing a sampler. Never
+// modify a mixed batch, a framebuffer copy or a projected mesh.
+struct PixelUI {
+    enum Kind { Other, Face, Portrait, Glyph, Popup, Dialogue };
+    struct Rect {
+        float snap[2][2]{}, origin[2], span[2], uv0[2], uv1[2], edge[2], extent[2];
+        Kind classify(const GxVertex* v,int count,const fepor::rt::GxRenderState& s,
+                      const fepor::rt::GxTextureDesc& t,bool unit,bool font,bool popup) {
+            const float w=v->pos[3], q=v->uv[0][2];
+            if (!(w>0 && q>0)) return Other;
+            unsigned corners=0;
+            for(int j=0;j<2;++j) {
+                float l=1e8f,r=-1e8f,a=1e8f,b=-1e8f;
+                for(int i=0;i<count;++i) {
+                    if(v[i].pos[3]!=w || v[i].uv[0][2]!=q) return Other;
+                    float x=v[i].pos[j], u=v[i].uv[0][j];
+                    l=std::min(l,x); r=std::max(r,x);
+                    a=std::min(a,u); b=std::max(b,u);
+                }
+                const float size=j?t.height:t.width;
+                const float d=size*(j?t.uv_t:t.uv_s);
+                if(!(d>0 && r>l && s.viewport[j+2]>0)) return Other;
+                float lo=a*d/q,hi=b*d/q;
+                if(!(lo>=-0.01f && hi<=size+0.01f && hi-lo>=1)) return Other;
+                span[j]=(r-l)*s.viewport[2+j]/(2*w);
+                origin[j]=s.viewport[j]+s.viewport[2+j]*(0.5f+(j?-r:l)/(2*w));
+                edge[j]=j?r:l;
+                extent[j]=hi-lo;
+                bool flip=(v->pos[j]==(j?r:l))!=(v->uv[0][j]==a);
+                uv0[j]=flip?b:a; uv1[j]=flip?a:b;
+                for(int i=0;i<count;++i) {
+                    const float x=v[i].pos[j];
+                    if((x!=l && x!=r) || v[i].uv[0][j]!=(x==(j?r:l)?uv0[j]:uv1[j])) return Other;
+                    if(j) corners|=1u<<((x==r?2:0)+(v[i].pos[0]==v[0].pos[0]?0:1));
+                }
+            }
+            if(corners!=15) return Other;
+            const float x=origin[0]+span[0]*.5f,y=origin[1]+span[1]*.5f;
+            // The moving map photo occupies about 106 x 103 output pixels.
+            // Identify it in guest space without depending on cursor position.
+            if(popup && span[0]>=44 && span[0]<=52 && span[1]>=58 && span[1]<=66 &&
+               extent[0]>=59 && extent[0]<=66 && extent[1]>=56 && extent[1]<=66 &&
+               std::abs(span[0]-.75f*extent[0])<1.25f &&
+               std::abs(span[1]-extent[1])<1.25f) return Popup;
+            if(!unit && t.format==9 &&
+               std::abs(extent[0]-t.width)<.02f && std::abs(extent[1]-t.height)<.02f &&
+               std::abs(span[0]-.75f*extent[0])<1.25f &&
+               std::abs(span[1]-extent[1])<1.25f) {
+                const bool base=t.width==192 && t.height==128;
+                const bool tile=t.width>=8 && t.width<=48 && t.height>=8 && t.height<=40 &&
+                    ((x<229 || x>370) && ((y>=27 && y<=117) || (y>=322 && y<=421)));
+                if(base || tile)return Dialogue;
+            }
+            if(unit && x>=286 && x<=343 && y>=52 && y<=106 &&
+               span[0]>=8 && span[0]<=39 && span[1]>=7 && span[1]<=37 &&
+               extent[0]>=8 && extent[0]<=48 && extent[1]>=8 && extent[1]<=48) return Face;
+            if(unit && x>=285 && x<=344 && y>=42 && y<=92 &&
+               span[0]>=64 && span[0]<=160 && span[1]>=64 && span[1]<=144 &&
+               extent[0]>=56 && extent[1]>=56) return Portrait;
+            // 256x256 I4 font atlas. At widescreen scale a 16 texel
+            // glyph occupies 12 guest columns. Include punctuation in
+            // batches so a narrow glyph cannot disable the entire run.
+            if(font && t.format==0 && t.width==256 && t.height==256 &&
+               extent[0]<=32 && extent[1]<=32 && span[0]>.65f && span[1]>.8f &&
+               std::abs(span[1]-extent[1])<.15f &&
+               (std::abs(span[0]-extent[0]*.75f)<.16f ||
+                std::abs(span[0]-extent[0])<.15f)) return Glyph;
+            if(font && span[0]>=2 && span[0]<=26 && span[1]>=7 && span[1]<=26 &&
+               extent[0]<=32 && extent[1]<=32 && extent[1]>=6 &&
+               std::abs(extent[0]-span[0])<1.1f && std::abs(extent[1]-span[1])<1.1f)
+                return Glyph;
+            return Other;
+        }
+        // Preserve the covered pixel centres. Make the raster edges exact
+        // integers instead of extrapolating UVs beyond a glyph's atlas cell.
+        void alignPixels(const NativeGrid& grid,float shift,const fepor::rt::GxRenderState& s,
+                         float w) {
+            for(int j=0;j<2;++j) {
+                const float scale=j?grid.h/448.f:grid.w/608.f;
+                const float x=(origin[j]+(j?0:shift))*scale, end=x+span[j]*scale;
+                const float left=std::ceil(x-.5f), right=std::ceil(end-.5f);
+                const float clip=(j?-2.f:2.f)*w/(scale*s.viewport[j+2]);
+                snap[j][0]=right>left?(left-x)*clip:0.f;
+                snap[j][1]=right>left?(right-end)*clip:0.f;
+            }
+        }
+    };
+};
+
+// Guest-space screen bounds of an orthographic battle cell (l, r, t, b).
+static bool wide_box(const GxVertex* v,const fepor::rt::GxRenderState& st,int count,float box[4]) {
+    float l=1e6f,r=-1e6f,t=1e6f,b=-1e6f;
+    for (int i=0;i<count;i++) {
+        const float* p=v[i].pos;
+        if (!(p[3]>0.00001f)) return false;
+        const float x=st.viewport[0]+(0.5f+0.5f*p[0]/p[3])*st.viewport[2];
+        const float y=st.viewport[1]+(0.5f-0.5f*p[1]/p[3])*st.viewport[3];
+        l=std::min(l,x); r=std::max(r,x); t=std::min(t,y); b=std::max(b,y);
+    }
+    box[0]=l; box[1]=r; box[2]=t; box[3]=b;
+    return true;
+}
+
+struct WideCell {
+    float shift=0, low[2]{}, high[2]{};
+    float box[4]{};      // V7: guest bounds when hasBox
+    bool guard=false, hasBox=false;
+    void fit(const GxVertex* v,const fepor::rt::GxRenderState& st,
+             const fepor::rt::GxTextureDesc* tex,bool battle,int count) {
+        shift=0; guard=false; hasBox=false;
+        if (battle && !st.perspective && st.viewport[2]>1) {
+            if (!wide_box(v,st,count,box)) return;
+            hasBox=true;
+            const float l=box[0], r=box[1], t=box[2], b=box[3];
+            // Top: crest, gauges, digits, weapon. Bottom: paired nameplates.
+            // The original layout has its centre at 304 guest columns.
+            if (((t>=3 && b<=103) || (t>=350 && b<=416)) && r-l<=208 && b-t<=82) {
+                if (l>=70 && r<=304) shift=-61;
+                else if (l>=304 && r<=535) shift=62;
+            }
+        }
+        if (!tex) return;
+        if (st.perspective && (tex->width>256 || tex->height>256)) return;
+        const float dim[2]={tex->width*tex->uv_s,tex->height*tex->uv_t};
+        const float q=v[0].uv[0][2];
+        if (!(q>0.00001f)) return;
+        bool inset=false;
+        for (int k=0;k<2;k++) {
+            if (!(dim[k]>=8)) return;
+            float a=1e6f,b=-1e6f;
+            for(int i=0;i<count;i++){
+                if (v[i].uv[0][2]!=q) return;
+                const float u=v[i].uv[0][k];
+                a=std::min(a,u); b=std::max(b,u);
+            }
+            for(int i=0;i<count;i++){
+                float u=v[i].uv[0][k];
+                if (u!=a && u!=b) return; // no general meshes
+            }
+            const float size=k?float(tex->height):float(tex->width);
+            const float x=a*dim[k]/q,y=b*dim[k]/q;
+            if (!(x>=-0.01f && y<=size+0.01f && y-x>=4)) return;
+            low[k]=a; high[k]=b;
+            // Do not contract the outer edges of clamped textures, or
+            // re-inset artwork already addressed at texel centres.
+            const bool repeat=k?tex->wrap_t:tex->wrap_s;
+            const float delta=0.5f*q/dim[k];
+            if ((x>0.1f || repeat) && std::abs(x-std::round(x))<0.05f) {
+                low[k]+=delta; inset=true;
+            }
+            if ((y<size-0.1f || repeat) && std::abs(y-std::round(y))<0.05f) {
+                high[k]-=delta; inset=true;
+            }
+        }
+        guard=inset;
+    }
+};
+
+
+// V7: record unshifted mid-size panels; keep small cells inside them (text
+// in the battle dialogue box) and runs across the centre at their place.
+// Full-screen layers (fades, backdrops) are not panels.
+void Renderer::wide_adjust(WideCell& cell, bool runFixed) {
+    const float w = cell.box[1] - cell.box[0], h = cell.box[3] - cell.box[2];
+    if (cell.shift == 0) {
+        uint32_t& count = widePanelN_[widePanelCur_];
+        if (w > 208.f && w < 533.f && h >= 24.f && h <= 200.f && count < kWidePanels)
+            widePanels_[widePanelCur_][count++] = WidePanel{cell.box[0], cell.box[1], cell.box[2], cell.box[3]};
+        return;
+    }
+    if (runFixed) {
+        cell.shift = 0;
+        ++wideKeptRun_;
+        return;
+    }
+    if (w > 40.f || h > 40.f) return;
+    for (uint32_t f = 0; f < 2; ++f) {
+        for (uint32_t i = 0; i < widePanelN_[f]; ++i) {
+            const WidePanel& p = widePanels_[f][i];
+            if (cell.box[0] >= p.l - 1.f && cell.box[1] <= p.r + 1.f &&
+                cell.box[2] >= p.t - 1.f && cell.box[3] <= p.b + 1.f) {
+                cell.shift = 0;
+                ++wideKeptPanel_;
+                return;
+            }
+        }
+    }
+}
+
+// V27: map talk boxes. The background (drawn first) and frame pieces have
+// fixed guest geometry: top box 94.0/95.6 left, rows 20-138; bottom box
+// 514.0/511.0 right, rows 316-434. Everything drawn inside one this frame
+// (portrait, tiles, name plate, text, arrow) moves with it, like the battle HUD.
+void Renderer::talk_adjust(WideCell& cell, const GxVertex* v, const fepor::rt::GxRenderState& st,
+                           int count, bool panelCandidate) {
+    float b[4];
+    if (!wide_box(v, st, count, b)) return;
+    const float l=b[0], r=b[1], t=b[2], bot=b[3];
+    auto nearv=[](float a, float x, float y){ return std::abs(a-x)<1.5f || std::abs(a-y)<1.5f; };
+    // Invisible (alpha 0) boxes are drawn before a talk fades in: ignore them.
+    if (panelCandidate && r-l>=30.f && v[0].col[0][3]>0.004f) {
+        if (nearv(t,20.f,22.f) && nearv(bot,138.f,134.f) && nearv(l,94.0f,95.6f)) {
+            talkLeft_=true; talkLeftR_=std::max(talkLeftR_, r);
+        } else if (nearv(t,316.f,318.f) && nearv(bot,434.f,430.f) && nearv(r,514.0f,511.0f)) {
+            if (!talkRight_ || l<talkRightL_) talkRightL_=l;
+            talkRight_=true;
+        }
+    }
+    // Text scrolling out of the box stays under its scissor; it moves too.
+    if (talkLeft_ && l>=67.f && r<=talkLeftR_+30.f && t>=-40.f && bot<=165.f) {
+        cell.shift=-61; ++talkShifted_;
+    } else if (talkRight_ && l>=talkRightL_-30.f && r<=551.f && t>=285.f && bot<=488.f) {
+        cell.shift=62; ++talkShifted_;
+    }
+}
+
+// V38: every one of these windows draws its background before its contents.
+// Recognise the background by its texture, note the area it covers, and move
+// whatever is drawn inside that area afterwards by the same amount.
+void Renderer::side_adjust(WideCell& cell, const GxVertex* v, const fepor::rt::GxRenderState& st,
+                           const fepor::rt::GxTextureDesc* tex, int count) {
+    if (!tex && !sideN_) return;
+    float b[4];
+    if (!wide_box(v, st, count, b)) return;
+    const float l=b[0], r=b[1], t=b[2], bot=b[3];
+    if (tex && (tex->format==14 || tex->format==6) && sideN_<kSideWindows) {
+        const auto is=[&](unsigned w, unsigned h) { return tex->width==w && tex->height==h; };
+        const float mid=0.5f*(l+r);
+        const float shift=std::abs(mid-304.f)<40.f ? 0.f : mid<304.f ? -61.f : 62.f;
+        const auto add=[&](float dl, float dr, float dt, float db, float by) {
+            side_[sideN_++]=SideWindow{l-dl, r+dr, t-dt, bot+db, is(112,8) ? l : -2.f, by};
+        };
+        if (tex->format==6) {
+            if (is(184,32)) add(2,2,2,2,0);           // command name: already at the side
+        } else if (is(112,8)) add(9,9,14,14,shift);   // menu or item list
+        else if (is(264,96)) add(8,20,40,6,shift);    // unit panel, portrait above it
+        else if (is(272,128)) add(4,4,4,4,shift);     // weapon stats
+        else if (is(56,56)) add(12,12,12,12,shift);   // weapon triangle
+        else if (is(168,272)) add(8,20,4,4,shift);    // battle forecast
+        else if (is(32,40) && t>300.f && r-l>18.f && r-l<21.f && bot-t>38.f && bot-t<42.f &&
+                 (!sideN_ || side_[sideN_-1].edge!=-1.f)) {
+            // Place name: the right end comes first, then the rest leftwards.
+            // Its right edge lines up with the talk box at the bottom right.
+            add(230,2,3,3, r>304.f ? std::round(576.f-r) : -61.f);
+            side_[sideN_-1].edge=-1.f;
+        }
+    }
+    const bool hand=tex && tex->format==14 && tex->width==40 && tex->height==40;
+    for (uint32_t i=sideN_; i-->0;) {
+        const SideWindow& w=side_[i];
+        // The pointing hand hangs over the left edge of its window.
+        const bool in=(l>=w.l && r<=w.r && t>=w.t && bot<=w.b) ||
+            (hand && w.edge>=0.f && r>w.edge-12.f && l<w.edge+12.f && t>=w.t-20.f && bot<=w.b+24.f);
+        if (in) { cell.shift=w.shift; return; }
+    }
+    // Any other box over the windows (a question, say) stays, and so does its text.
+    if (sideN_ && sideN_<kSideWindows && r-l>=90.f && r-l<560.f && bot-t>=60.f && v[0].col[0][3]>0.004f)
+        side_[sideN_++]=SideWindow{l, r, t, bot, -2.f, 0.f};
+}
+
 bool Renderer::on_draw(const Event& ev) {
     if (!ev.state) return true;
     const fepor::rt::GxRenderState& st = *ev.state;
-    const uint32_t stages = std::min<uint32_t>(st.num_tev_stages, 16);
-    uint32_t nuv = 0;
-    uint32_t usedMaps = 0;
-    for (uint32_t n = 0; n < stages; n++) {
-        if (st.tev[n].tex_enable) {
-            nuv = std::max<uint32_t>(nuv, (uint32_t)(st.tev[n].texcoord & 7) + 1);
-            usedMaps |= 1u << (st.tev[n].texmap & 7);
+    const DrawTraits& tr = traits(st);
+    const uint32_t stages = tr.stages, nuv = tr.nuv, usedMaps = tr.usedMaps;
+
+    const auto* map = ev.map.get();
+    const size_t n = map ? map->count : ev.verts.size();
+    // Detect the two side rails of the dialogue backdrop and lower box.
+    // Keep coordinates in guest pixels. Background tiles can be separate draws.
+    if (!map && !st.perspective && !widePacked_ && usedMaps && stages<=2 &&
+        panelEdges_!=15 && n>=4 && n<=64) {
+        for (const auto& v : ev.verts) {
+            if (!(v.pos[3]>0.00001f)) continue;
+            const float x=st.viewport[0]+(0.5f+0.5f*v.pos[0]/v.pos[3])*st.viewport[2];
+            const unsigned edge=std::abs(x-76.f)<2.f ? 1u : std::abs(x-532.f)<2.f ? 2u : 0u;
+            if (!edge) continue;
+            const float y=st.viewport[1]+(0.5f-0.5f*v.pos[1]/v.pos[3])*st.viewport[3];
+            if (std::abs(y)<4.f) panelEdges_|=edge;
+            if (std::abs(y-297.f)<6.f || std::abs(y-448.f)<4.f) panelEdges_|=edge<<2;
         }
     }
-
-    const size_t n = ev.verts.size();
     DkPrimitive prim = DkPrimitive_Triangles;
     size_t out_n = 0;
     switch (ev.prim) {
@@ -1314,23 +2013,23 @@ bool Renderer::on_draw(const Event& ev) {
     // closing, clipped marquee strips): skip the span probe and all state work.
     if (st.scissor[3] <= 0) return true;
 
-    const int scale = (int)efb_scale(resIndex_);
+    const auto grid = nativeGrid(resIndex_);
     // scissor (guest pixels) scaled to the full EFB canvas
     const int gx0 = std::max(0, (int)st.scissor[0]);
     const int gy0 = std::max(0, (int)st.scissor[1]);
     const int gx1 = std::min((int)fepor::rt::kEfbW - 1, (int)st.scissor[0] + (int)st.scissor[2] - 1);
     const int gy1 = std::min((int)fepor::rt::kEfbH - 1, (int)st.scissor[1] + (int)st.scissor[3] - 1);
     if (gx0 > gx1 || gy0 > gy1) return true;
-    const int sx0 = std::clamp(gx0 * scale, 0, (int)efbW_ - 1);
-    const int sy0 = std::clamp(gy0 * scale, 0, (int)efbH_ - 1);
-    const int sx1 = std::clamp((gx1 + 1) * scale - 1, 0, (int)efbW_ - 1);
-    const int sy1 = std::clamp((gy1 + 1) * scale - 1, 0, (int)efbH_ - 1);
+    int sx0 = std::clamp(grid.x(gx0), 0, (int)efbW_ - 1);
+    const int sy0 = std::clamp(grid.y(gy0), 0, (int)efbH_ - 1);
+    int sx1 = std::clamp(grid.x((gx1 + 1)) - 1, 0, (int)efbW_ - 1);
+    const int sy1 = std::clamp(grid.y((gy1 + 1)) - 1, 0, (int)efbH_ - 1);
     if (sx0 > sx1 || sy0 > sy1) return true;
 
-    const uint32_t stride = 24u + 12u * nuv;
+    const uint32_t stride = map ? 24u : 24u + 12u * nuv;
     const size_t vbytes = out_n * stride;
     if (vbytes > kVtxSize - 16) return true;
-    if (!reserve(2048, (uint32_t)((vbytes + 15) & ~15u))) {
+    if (!reserve(map ? 3072 : 2304, (uint32_t)((vbytes + 15) & ~15u))) {
         skipped_++;
         return true;
     }
@@ -1338,61 +2037,292 @@ bool Renderer::on_draw(const Event& ev) {
     DkCmdBuf cb = s.cb;
 
     // vertices: pos f32x4, colours unorm8x4, nuv texture coordinate sets f32x3
+    bool pixelPoint=false, areaCandidate=false, textBatch=false, unitPortrait=false;
     uint8_t* vdst = s.cpu + kVtxOff + s.vtxUsed;
-    const DkGpuAddr vgpu = s.gpu + kVtxOff + s.vtxUsed;
-    s.vtxUsed += (uint32_t)((vbytes + 15) & ~15u);
-    auto put = [&](size_t idx) {
-        const GxVertex& v = ev.verts[idx];
-        uint8_t* p = vdst;
-        float pos[4] = {v.pos[0], v.pos[1], v.pos[2], v.pos[3]};
-        std::memcpy(p, pos, 16);
-        for (int k = 0; k < 4; k++) p[16 + k] = color_byte(v.col[0][k]);
-        for (int k = 0; k < 4; k++) p[20 + k] = color_byte(v.col[1][k]);
-        for (uint32_t k = 0; k < nuv; k++) {
-            float uv[3] = {v.uv[k][0], v.uv[k][1], v.uv[k][2]};
-            std::memcpy(p + 24 + 12 * k, uv, 12);
+    bool useIndex=false;
+    DkGpuAddr vgpu = s.gpu + kVtxOff + s.vtxUsed;
+    if (map) {
+        ++mapDraws_;
+        uint8_t expanded[fepor::rt::MapPacket::limit * 6 / 4][24];
+        const void* src = map->bytes;
+        if (ev.prim == fepor::rt::GxPrim::Quads) {
+            size_t to=0;
+            for (size_t q=0;q+3<n;q+=4)
+                for (int k : {0,1,2,0,2,3}) std::memcpy(expanded[to++],map->bytes[q+k],24);
+            src=expanded;
         }
-        vdst += stride;
-    };
-    if (ev.prim == fepor::rt::GxPrim::Quads) {
-        // GX quads: (0,1,2) and (0,2,3) (same split as the software renderer)
-        for (size_t q = 0; q + 3 < n; q += 4) {
-            put(q);
-            put(q + 1);
-            put(q + 2);
-            put(q);
-            put(q + 2);
-            put(q + 3);
+        // Disjoint ranges in a fenced slot. A byte-for-byte match permits
+        // reuse even when draw order changes. Never reuse matrices this way.
+        const bool mesh=out_n>=12 && out_n<=128 &&
+            (prim==DkPrimitive_TriangleStrip || prim==DkPrimitive_Triangles ||
+             prim==DkPrimitive_TriangleFan);
+        const uint32_t bytes=uint32_t(vbytes)+(mesh?((uint32_t(out_n)*2+7)&~7u):0u);
+        if(s.mapUsed+bytes<=kMapSize){
+            auto* dst=s.cpu+kMapOff+s.mapUsed;
+            vgpu=s.gpu+kMapOff+s.mapUsed;
+            const bool same=s.mapUsed+vbytes<=s.mapValid && std::memcmp(dst,src,vbytes)==0;
+            if(same)++mapHits_;
+            else std::memcpy(dst,src,vbytes);
+            bool changed=!same;
+            bool reject=false;
+            if(mesh){
+                if(s.meshNumber==s.meshCache.size())s.meshCache.emplace_back();
+                auto& info=s.meshCache[s.meshNumber++];
+                if(!same || info.generation+1!=s.meshGeneration ||
+                   info.offset!=s.mapUsed || info.count!=out_n){
+                    uint16_t ids[128];
+                    info.build(static_cast<const uint8_t*>(src),unsigned(out_n),ids);
+                    info.offset=s.mapUsed;
+                    info.count=uint32_t(out_n);
+                    if(info.unique*5<=out_n*4){
+                        std::memcpy(dst+vbytes,ids,2*out_n);
+                        changed=true;
+                    }
+                }
+                info.generation=s.meshGeneration;
+                meshInput_+=out_n;
+                reject=st.perspective && stages>=3 &&
+                       info.outside(map->u,st.viewport,gx0,gy0,gx1,gy1);
+                if(reject){ ++meshRejected_; meshHidden_+=out_n; }
+                else if(info.unique*5<=out_n*4){
+                    useIndex=true;
+                    ++meshIndexed_;
+                    meshRepeat_+=out_n-info.unique;
+                }
+            }
+            s.mapUsed+=bytes;
+            if(changed)s.dirtyMapEnd=s.mapUsed;
+            s.mapValid=std::max(s.mapValid,s.mapUsed);
+            if(reject){
+                // Preserve scene classification for the UI and AA passes.
+                ++widePacked_; ++wideMulti_; ++movieDraws_;
+                return true;
+            }
+        } else {
+            std::memcpy(vdst,src,vbytes);
+            s.vtxUsed += (uint32_t)((vbytes+15)&~15u);
         }
     } else {
-        for (size_t i = 0; i < out_n; i++) put(i);
+        s.vtxUsed += (uint32_t)((vbytes + 15) & ~15u);
+        WideCell cell;
+        const bool one = usedMaps && !(usedMaps & (usedMaps-1)) && nuv==1 && stages<=2;
+        const unsigned slot = one ? __builtin_ctz(usedMaps) : 0;
+        const auto* tile = one && ev.efb_tex[slot]<0 ? &st.textures[slot] : nullptr;
+        // V38: the battle gauges announce themselves with their own texture, before
+        // anything that belongs to them. V7 guessed battles from the number of map
+        // draws, which small arenas such as the prologue's never reached.
+        if (tile && !st.perspective && tile->format==5 && tile->width==600 && tile->height==224) battleHud_=true;
+        const bool battle = battleHud_ && stages<=2 && !st.perspective &&
+                            (!usedMaps || (one && tile));
+        // V27: talk over a 3D scene, not a 4:3 backdrop. V36: battle scenes too.
+        const bool talk = kTalkAnchor && widePacked_>=32 && stages<=2 &&
+                          !st.perspective && st.viewport[2]>1 && (!usedMaps || (one && tile));
+        const bool side = talk && !battleHud_ && (sideN_ || tile);
+        const bool talkPanel = talk && (!usedMaps ||
+            (tile->format==14 && tile->width==496 && tile->height==152));
+        bool grow=false;
+        PixelUI::Rect rect{};
+        const bool unitUI=tile && !st.perspective && !widePacked_ && !wideMulti_ &&
+                          (unitEdge_ || unitLast_);
+        const bool fontUI=tile && !st.perspective && tile->format<=3 &&
+                          tile->width>=32 && tile->height>=32 && tile->width<=512 &&
+                          tile->height<=512;
+        const bool photoUI=tile && !st.perspective && widePacked_ && wideMulti_ &&
+                           (tile->format==8 || tile->format==9 || tile->format==10 ||
+                            tile->format==6 || tile->format==5) &&
+                           tile->width>=60 && tile->height>=56 && tile->width<=512 && tile->height<=512;
+        // CI8 portrait bases and animation tiles share the same guest scale.
+        // The animated layers can precede the portrait and move with the speaker.
+        const bool dialogueUI=tile && !st.perspective && tile->format==9 &&
+            ((tile->width==192 && tile->height==128) ||
+             (tile->width>=8 && tile->width<=48 && tile->height>=8 && tile->height<=40));
+        bool eligible=unitUI || fontUI || photoUI || dialogueUI;
+        if(eligible && ev.prim==fepor::rt::GxPrim::Quads && n>4) {
+            // Sampler state applies to the whole batch. Preflight mixed draws.
+            for(size_t i=0;i+3<n;i+=4) {
+                if(rect.classify(&ev.verts[i],4,st,*tile,unitUI,fontUI,photoUI)==PixelUI::Other) {
+                    eligible=false;
+                    break;
+                }
+            }
+        }
+        bool allPixels=eligible, hasPixels=false, glyph=false;
+        bool safeArea=true, photo=false, aligned=false;
+        unsigned matched=0;
+        int minShift=0,maxShift=0;
+        // V7: one GX draw can carry a whole dialogue line. Group glyph-size
+        // quads into runs on one baseline; a run across the layout centre
+        // (guest x 304) is text, not a side HUD element, and stays put.
+        constexpr size_t kRunQuads = 512;
+        uint8_t runFixed[kRunQuads];
+        const size_t nquads = n / 4;
+        const bool runs = battle && ev.prim == fepor::rt::GxPrim::Quads && nquads >= 2 &&
+                          nquads <= kRunQuads && st.viewport[2] > 1;
+        if (runs) {
+            float bx[kRunQuads][4];
+            uint16_t order[kRunQuads];
+            size_t m = 0;
+            for (size_t q = 0; q < nquads; ++q) {
+                runFixed[q] = 0;
+                if (!wide_box(&ev.verts[q * 4], st, 4, bx[q])) continue;
+                if (bx[q][1] - bx[q][0] > 40.f || bx[q][3] - bx[q][2] > 40.f) continue;
+                order[m++] = (uint16_t)q;
+            }
+            std::sort(order, order + m, [&](uint16_t a, uint16_t b) {
+                const float ra = std::floor(bx[a][2] * 0.25f), rb = std::floor(bx[b][2] * 0.25f);
+                return ra != rb ? ra < rb : bx[a][0] < bx[b][0];
+            });
+            for (size_t i = 0; i < m;) {
+                size_t j = i + 1;
+                float rl = bx[order[i]][0], rr = bx[order[i]][1];
+                while (j < m) {
+                    const float* c = bx[order[j]];
+                    const float* pv = bx[order[j - 1]];
+                    if (std::abs(c[2] - pv[2]) > 3.f || std::abs(c[3] - pv[3]) > 3.f || c[0] - rr > 16.f) break;
+                    rr = std::max(rr, c[1]);
+                    ++j;
+                }
+                if (j - i >= 2 && rl < 304.f && rr > 304.f)
+                    for (size_t k = i; k < j; ++k) runFixed[order[k]] = 1;
+                i = j;
+            }
+        }
+        auto prepareCell = [&](size_t base,int count=4) {
+            cell.fit(&ev.verts[base],st,tile,battle,count);
+            if (battle && cell.hasBox)
+                wide_adjust(cell, runs && count == 4 && (base / 4) < nquads && runFixed[base / 4]);
+            if (talk) talk_adjust(cell, &ev.verts[base], st, count, talkPanel);
+            if (side && cell.shift==0) side_adjust(cell, &ev.verts[base], st, tile, count);
+            grow=false;
+            if(eligible) {
+                const auto kind=rect.classify(&ev.verts[base],count,st,*tile,unitUI,fontUI,photoUI);
+                glyph=kind==PixelUI::Glyph; textBatch|=glyph;
+                // Match the working nearest mode on both layers, including
+                // pixels behind the moving tiles. Keep map photos independent.
+                unitPortrait|=kind==PixelUI::Face || kind==PixelUI::Portrait || kind==PixelUI::Dialogue;
+                // V27: eye/mouth tiles fill holes in the base portrait, which is
+                // drawn after them. A tile edge within the rasteriser's precision
+                // of a pixel centre left a 1 px column of neither (the line on Ike
+                // in 720p). Grow tiles by 1/16 px; the opaque base covers the rest.
+                grow=kTileGrow && kind==PixelUI::Dialogue && count==4 &&
+                     !(tile->width==192 && tile->height==128);
+                if (grow) ++talkGrown_;
+                const bool mini=kind==PixelUI::Popup;
+                photo|=mini;
+                aligned=glyph || (mini && (std::abs(rect.extent[0]-tile->width)>.001f ||
+                                            std::abs(rect.extent[1]-tile->height)>.001f));
+                if(kind==PixelUI::Other) allPixels=false;
+                else {
+                    hasPixels=true;
+                    // Draws share one sampler. Filter glyphs only when their
+                    // boundaries land on the atlas grid. Portraits must fill
+                    // their own texture to avoid drawing neighbouring tiles.
+                    if(glyph || mini) {
+                        for(int axis=0;axis<2;++axis) {
+                            float dim=axis?tile->height*tile->uv_t:tile->width*tile->uv_s;
+                            float src=rect.uv0[axis]*dim/ev.verts[base].uv[0][2];
+                            if(std::abs(src-std::round(src))>.001f ||
+                               std::abs(rect.extent[axis]-std::round(rect.extent[axis]))>.001f)
+                                safeArea=false;
+                        }
+                    } else if(tile->format!=9 ||
+                              std::abs(rect.extent[0]-tile->width)>.001f ||
+                              std::abs(rect.extent[1]-tile->height)>.001f) safeArea=false;
+                    if(kind==PixelUI::Face) ++matched;
+                    static unsigned seen[6]{};
+                    if(seen[kind]<6) {
+                        ++seen[kind];
+                        fepor::rt::log_printf("pixel-ui %s fmt=%u %ux%u at %.2f,%.2f size %.2fx%.2f src %.2fx%.2f\n",
+                            kind==PixelUI::Dialogue?"dialogue":glyph?"glyph":kind==PixelUI::Face?"face":kind==PixelUI::Popup?"map-photo":"base",unsigned(tile->format),
+                            tile->width,tile->height,rect.origin[0],rect.origin[1],rect.span[0],
+                            rect.span[1],rect.extent[0],rect.extent[1]);
+                    }
+                    if(aligned) {
+                        rect.alignPixels(grid,cell.shift,st,ev.verts[base].pos[3]);
+                        static unsigned textReports=0;
+                        if(textReports<12 && rect.extent[0]>=6 && rect.origin[0]>=0) {
+                            ++textReports;
+                            fepor::rt::log_printf("area-ui glyph fmt=%u atlas=%ux%u src=%.2fx%.2f guest=%.2fx%.2f\n",
+                                unsigned(tile->format),tile->width,tile->height,rect.extent[0],
+                                rect.extent[1],rect.span[0],rect.span[1]);
+                        }
+                    }
+                    cell.guard=false;
+                }
+            }
+            if (cell.guard) ++wideCells_;
+            if (cell.shift<0) {minShift=(int)cell.shift; ++wideLeft_;}
+            if (cell.shift>0) {maxShift=(int)cell.shift; ++wideRight_;}
+        };
+        auto put = [&](size_t idx) {
+            const GxVertex& v = ev.verts[idx];
+            uint8_t* p = vdst;
+            float pos[4] = {v.pos[0], v.pos[1], v.pos[2], v.pos[3]};
+            if (aligned) {
+                for(int j=0;j<2;++j)
+                    pos[j]+=rect.snap[j][v.pos[j]==rect.edge[j]?0:1];
+            }
+            if (grow) {
+                // Edges as classify() saw them: edge[0] is the left x, edge[1] the top y (clip).
+                const float gx=2.f*pos[3]*(608.f/grid.w)/(16.f*st.viewport[2]);
+                const float gy=2.f*pos[3]*(448.f/grid.h)/(16.f*st.viewport[3]);
+                pos[0]+=v.pos[0]==rect.edge[0]?-gx:gx;
+                pos[1]+=v.pos[1]==rect.edge[1]?gy:-gy;
+            }
+            if (cell.shift!=0) pos[0]+=2.f*cell.shift*pos[3]/st.viewport[2];
+            std::memcpy(p, pos, 16);
+            for (int k = 0; k < 4; k++) p[16 + k] = color_byte(v.col[0][k]);
+            for (int k = 0; k < 4; k++) p[20 + k] = color_byte(v.col[1][k]);
+            for (uint32_t k = 0; k < nuv; k++) {
+                float uv[3] = {v.uv[k][0], v.uv[k][1], v.uv[k][2]};
+                if (cell.guard && k==0) {
+                    uv[0]=std::clamp(uv[0],cell.low[0],cell.high[0]);
+                    uv[1]=std::clamp(uv[1],cell.low[1],cell.high[1]);
+                }
+                std::memcpy(p + 24 + 12 * k, uv, 12);
+            }
+            vdst += stride;
+        };
+        if (ev.prim == fepor::rt::GxPrim::Quads) {
+            // GX quads: (0,1,2) and (0,2,3) (same split as the software renderer)
+            for (size_t q = 0; q + 3 < n; q += 4) {
+                if (tile || battle || talk) prepareCell(q);
+                put(q);
+                put(q + 1);
+                put(q + 2);
+                put(q);
+                put(q + 2);
+                put(q + 3);
+            }
+        } else {
+            if ((tile || battle || talk) && out_n==4 &&
+                (ev.prim==fepor::rt::GxPrim::TriangleStrip || ev.prim==fepor::rt::GxPrim::TriangleFan))
+                prepareCell(0);
+            else if ((tile || battle || talk) && out_n==6 && ev.prim==fepor::rt::GxPrim::Triangles &&
+                     !st.perspective) prepareCell(0,6);
+            for (size_t i = 0; i < out_n; i++) put(i);
+        }
+        pixelPoint=hasPixels && allPixels;
+        areaCandidate=pixelPoint && !unitPortrait && safeArea &&
+                      (textBatch?menu_state().text.load():menu_state().ui.load())==0;
+        if(photo && areaCandidate) ++photoDraws_;
+        if(pixelPoint) faceMatches_+=matched;
+        // Move local scissors with their panel. Full-canvas clips stay fixed.
+        if ((minShift || maxShift) && (gx0>0 || gx1<607)) {
+            const int a=(minShift && maxShift)?minShift:minShift+maxShift;
+            const int b=(minShift && maxShift)?maxShift:minShift+maxShift;
+            sx0=grid.x(std::clamp(gx0+a,0,607));
+            sx1=grid.x(std::clamp(gx1+1+b,1,608))-1;
+        }
     }
-
-    if (stages >= 3) movieDraws_++;
+    if (map) ++widePacked_;
+    if (stages >= 3) { ++wideMulti_; ++movieDraws_; }
     // textures
     DkResHandle handles[8];
-    const bool dbg = texDbg_ < 4 && (ev.used_tex & (ev.used_tex - 1)) != 0;  // >= 2 maps
-    if (dbg) {
-        texDbg_++;
-        fepor::rt::log_printf("draw: prim %d verts %u stride %u stages %u used %02x cull %u blend %04x zmode %04x "
-                              "acomp %08x scissor %d,%d,%d,%d vp %.3f %.3f %.3f %.3f\n",
-                              (int)ev.prim, (unsigned)n, (unsigned)stride, (unsigned)stages, (unsigned)ev.used_tex,
-                              (unsigned)st.cull, (unsigned)st.blend_mode, (unsigned)st.z_mode,
-                              (unsigned)st.alpha_compare, gx0, gy0, gx1, gy1, st.viewport[0], st.viewport[1],
-                              st.viewport[2], st.viewport[3]);
-    }
     const bool fastFs = stages == 1;
-    const uint32_t fastMode = fastFs ? fast_mode_for(st) : 0;
-    const bool shadowFs = stages == 2 && is_shadow_2stage(st);
-    // 4 = tev5, 5 = tev4, 6 = tev3, 7 = tev2 (specialised multi-stage shaders)
-    uint32_t tevKind = 0;
-    if (!fastFs && !shadowFs && swap0_identity(st)) {
-        if (stages == 5 && is_tev5(st)) tevKind = 4;
-        else if (stages == 4 && is_tev4(st)) tevKind = 5;
-        else if (stages == 3 && is_tev3(st)) tevKind = 6;
-        else if (stages == 2 && is_tev2(st)) tevKind = 7;
-    }
-    const uint32_t shaderKind = fastMode ? 2u : fastFs ? 1u : shadowFs ? 3u : tevKind;
+    const uint32_t fastMode = tr.fastMode, tevKind = tr.tevKind, shaderKind = tr.shaderKind;
+    const bool shadowFs = tr.shadow;
+    if (shadowFs) unitEdge_=true;
     g_render_last_stages.store(stages, std::memory_order_relaxed);
     g_render_last_shader.store(shaderKind, std::memory_order_relaxed);
     if (shaderKind == 2) fastDraws_++;
@@ -1400,17 +2330,45 @@ bool Renderer::on_draw(const Event& ev) {
     else if (shaderKind == 3) shadowDraws_++;
     else if (shaderKind >= 4) tevDraws_++;
     else genDraws_++;
+    bool movieQuad = false;
     uint32_t uvPick = 0;
+    // Rebuild the full handle table for each draw, including unused slots.
     float tex[8][4];
-    for (int m = 0; m < 8; m++) {
+    // Runs of map draws share state and textures: reuse the previous result.
+    // Framebuffer copies and white fallbacks can change without a new state.
+    const bool texRepeat = map && texRun_.serial == st.serial && texRun_.matches(ev);
+    if (texRepeat) {
+        std::memcpy(handles, texRun_.handles, sizeof handles);
+        std::memcpy(tex, texRun_.tex, sizeof tex);
+        mipDraws_ += texRun_.mips;
+    } else {
+    bool keep = map != nullptr;
+    const uint64_t mipsBefore = mipDraws_;
+    for(int m=0;m<8;++m){
         uint32_t imgId = kDescWhite;
         uint32_t sampId = 0;
         float us = 1.0f, vs = 1.0f;
         float copyMode = 0.0f, wrapPack = 0.0f;
         if ((ev.used_tex & (1u << m)) != 0) {
             const fepor::rt::GxTextureDesc& td = st.textures[m];
-            const bool linear = (td.mag_linear | td.min_linear) != 0;
+            // Use the hardware bilinear sampler on small UI sprites only.
+            // Preserve original filtering on perspective geometry and copies.
+            const bool uiSprite = !map && !st.perspective && stages <= 2 &&
+                                  ev.efb_tex[m] < 0 && td.width <= 512 && td.height <= 256 &&
+                                  ev.used_tex && !(ev.used_tex & (ev.used_tex-1));
+            const bool areaUI=areaCandidate && !shadowFs && (usedMaps & (1u<<m)) &&
+                              ev.efb_tex[m]<0 && td.width && td.height;
+            const bool linear = pixelPoint ? (!unitPortrait && (areaUI || (textBatch?menu_state().text.load():menu_state().ui.load())==2))
+                : uiSprite ? menu_state().ui.load()!=1 : (td.mag_linear | td.min_linear)!=0;
+            if(areaUI) {
+                static unsigned emitted[2]{};
+                if(emitted[td.format==9]++<4)
+                    fepor::rt::log_printf("area-ui active fmt=%u %ux%u shader=%u\n",
+                        unsigned(td.format),td.width,td.height,shaderKind);
+            }
             sampId = sampler_id(td.wrap_s, td.wrap_t, linear);
+            // V9: game-requested mip filtering on regular (non-UI) textures.
+            const bool mipOK = !pixelPoint && !uiSprite && !areaUI && ev.efb_tex[m] < 0;
             if (ev.efb_tex[m] >= 0) {
                 const uint32_t slotc = (uint32_t)(ev.efb_tex[m] % (int32_t)kCopySlots);
                 if (copyId_[slotc] != ev.efb_tex[m]) copyClobbers_++;
@@ -1422,33 +2380,47 @@ bool Renderer::on_draw(const Event& ev) {
                 copyMode = 1.0f;
                 wrapPack = (float)((uint32_t)(td.wrap_s & 3u) | ((uint32_t)(td.wrap_t & 3u) << 2));
             } else {
-                imgId = gpu_texture(ev.snap[m]);
+                const auto& pic = ev.snap[m];
+                const bool movie = m < 3 && ev.used_tex == 7 && stages == 4 &&
+                    td.format == 1 && pic &&
+                    ((pic->w == (m ? 304 : 608) && pic->h == (m ? 224 : 448)) ||
+                     (pic->w == (m ? 320 : 640) && pic->h == (m ? 240 : 480)));  // V38: chapter movies
+                if (movie && m == 0) movieQuad = true;
+                const uint32_t want = mipOK && !movie ? mip_levels_for(td) : 1;
+                imgId = gpu_texture(pic, movie ? m : -1, want);
+                if (want > 1 && imgId < sizeof descLevels_ && descLevels_[imgId] > 1) {
+                    sampId = sampler_id(td.wrap_s, td.wrap_t, linear, td.mip_mode);
+                    mipDraws_++;
+                }
             }
         }
         if ((ev.used_tex & (1u << m)) && copyMode == 0.0f) {
             const fepor::rt::GxTextureDesc& td = st.textures[m];
             us *= td.uv_s;
             vs *= td.uv_t;
+            // Pass dimensions through the existing per-map state cache.
+            // Positive z is still reserved for framebuffer copies.
+            if(areaCandidate && !shadowFs && (usedMaps & (1u<<m)) && td.width && td.height) {
+                copyMode=-float(td.width);
+                wrapPack=float(td.height);
+            }
         }
         tex[m][0] = us;
         tex[m][1] = vs;
         tex[m][2] = copyMode;
         tex[m][3] = wrapPack;
         handles[m] = dkMakeTextureHandle(imgId, sampId);
-        if (dbg && (ev.used_tex & (1u << m)) != 0) {
-            const fepor::rt::GxTextureDesc& td = st.textures[m];
-            const fepor::rt::TexSnap* sn = ev.snap[m].get();
-            if (sn && sn->rgba.size() >= 4)
-                fepor::rt::log_printf("  map%d %ux%u fmt %u wrap %u/%u lin %u | efb %d snap %p uid %llu px %u,%u,%u,%u | img %u samp %u\n",
-                                      m, (unsigned)td.width, (unsigned)td.height, (unsigned)td.format,
-                                      (unsigned)td.wrap_s, (unsigned)td.wrap_t, (unsigned)(td.mag_linear | td.min_linear),
-                                      (int)ev.efb_tex[m], (const void*)sn, (unsigned long long)sn->uid, sn->rgba[0],
-                                      sn->rgba[1], sn->rgba[2], sn->rgba[3], (unsigned)imgId, (unsigned)sampId);
-            else
-                fepor::rt::log_printf("  map%d %ux%u fmt %u | efb %d snap %p | img %u samp %u\n", m,
-                                      (unsigned)td.width, (unsigned)td.height, (unsigned)td.format, (int)ev.efb_tex[m],
-                                      (const void*)sn, (unsigned)imgId, (unsigned)sampId);
-        }
+        if ((ev.used_tex & (1u << m)) && (ev.efb_tex[m] >= 0 || imgId == kDescWhite)) keep = false;
+    }
+    texRun_.serial = 0;
+    if (keep && !movieQuad) {
+        texRun_.serial = st.serial;
+        texRun_.mips = (uint32_t)(mipDraws_ - mipsBefore);
+        texRun_.used = ev.used_tex;
+        for (int m = 0; m < 8; m++) texRun_.uid[m] = ev.snap[m] ? ev.snap[m]->uid : 0;
+        std::memcpy(texRun_.handles, handles, sizeof handles);
+        std::memcpy(texRun_.tex, tex, sizeof tex);
+    }
     }
     // One-stage fast shader: it samples tex0 and interpolates one uv set, so
     // bind the stage's texture map there and pass its texcoord index.
@@ -1457,67 +2429,6 @@ bool Renderer::on_draw(const Event& ev) {
         handles[0] = handles[m0];
         uvPick = (uint32_t)(st.tev[0].texcoord & 7);
     }
-    if (dbg && !ev.verts.empty()) {
-        const GxVertex& v = ev.verts[0];
-        fepor::rt::log_printf("  v0 pos %.3f %.3f %.3f %.3f c0 %.3f %.3f %.3f %.3f uv0 %.4f %.4f %.2f uv1 %.4f %.4f %.2f\n",
-                              v.pos[0], v.pos[1], v.pos[2], v.pos[3], v.col[0][0], v.col[0][1], v.col[0][2],
-                              v.col[0][3], v.uv[0][0], v.uv[0][1], v.uv[0][2], v.uv[1][0], v.uv[1][1], v.uv[1][2]);
-    }
-
-    // Short dump of large single-map UI quads (status panels, dialog windows),
-    // not the full-screen I4 fade quads that run at boot.
-    // Skip this diagnostic scan completely after the first 8 UI draws.
-    const bool uiDbg = uiDbg_ < 8 && stages <= 2 && n <= 8 && ev.used_tex != 0 &&
-                       (ev.used_tex & (ev.used_tex - 1)) == 0 &&
-                       (long long)(gx1 - gx0 + 1) * (gy1 - gy0 + 1) >= 16000;
-    if (uiDbg) {
-        bool fullscreenFade = false;
-        for (int m = 0; m < 8; m++) {
-            if ((ev.used_tex & (1u << m)) == 0) continue;
-            const fepor::rt::GxTextureDesc& td = st.textures[m];
-            if (td.format == 0 && td.width == 608 && td.height == 448) fullscreenFade = true;
-        }
-        if (!fullscreenFade) {
-        uiDbg_++;
-        fepor::rt::log_printf("ui draw: prim %d n %u stages %u used %02x scissor %d,%d..%d,%d blend %04x zmode %04x cull %u\n",
-                              (int)ev.prim, (unsigned)n, (unsigned)stages, (unsigned)ev.used_tex, gx0, gy0, gx1, gy1,
-                              (unsigned)st.blend_mode, (unsigned)st.z_mode, (unsigned)st.cull);
-        for (uint32_t k = 0; k < stages; k++)
-            fepor::rt::log_printf("  st%u cen %08x aen %08x tex %u map %u coord %u chan %u kc %u ka %u\n", k,
-                                  st.tev[k].color_env, st.tev[k].alpha_env, st.tev[k].tex_enable,
-                                  st.tev[k].texmap, st.tev[k].texcoord, st.tev[k].chan, st.tev[k].konst_color,
-                                  st.tev[k].konst_alpha);
-        for (int m = 0; m < 8; m++) {
-            if ((ev.used_tex & (1u << m)) == 0) continue;
-            const fepor::rt::GxTextureDesc& td = st.textures[m];
-            fepor::rt::log_printf("  map%d %ux%u fmt %u wrap %u/%u lin %u/%u uvscale %.4f/%.4f efb %d\n", m,
-                                  (unsigned)td.width, (unsigned)td.height, (unsigned)td.format, (unsigned)td.wrap_s,
-                                  (unsigned)td.wrap_t, (unsigned)td.mag_linear, (unsigned)td.min_linear, td.uv_s,
-                                  td.uv_t, (int)ev.efb_tex[m]);
-            const fepor::rt::TexSnap* sn = ev.snap[m].get();
-            if (sn && sn->w && sn->h && sn->rgba.size() >= (size_t)sn->w * sn->h * 4) {
-                char line[160];
-                int at = 0;
-                const uint32_t yy = sn->h / 2;
-                for (int k = 0; k < 16; k++) {
-                    const uint32_t xx = (uint32_t)((uint64_t)k * (sn->w - 1) / 15);
-                    const uint8_t* px = &sn->rgba[((size_t)yy * sn->w + xx) * 4];
-                    at += std::snprintf(line + at, sizeof line - (size_t)at, " %02x%02x%02x%02x", px[0], px[1], px[2],
-                                        px[3]);
-                    if (at > 130) break;
-                }
-                fepor::rt::log_printf("  px:%s\n", line);
-            }
-        }
-        for (size_t k = 0; k < n && k < 4; k++) {
-            const GxVertex& v = ev.verts[k];
-            fepor::rt::log_printf("  v%zu pos %.2f %.2f %.2f %.2f c0 %.2f %.2f %.2f %.2f uv0 %.5f %.5f/%.3f uv1 %.5f %.5f/%.3f\n",
-                                  k, v.pos[0], v.pos[1], v.pos[2], v.pos[3], v.col[0][0], v.col[0][1], v.col[0][2],
-                                  v.col[0][3], v.uv[0][0], v.uv[0][1], v.uv[0][2], v.uv[1][0], v.uv[1][1], v.uv[1][2]);
-        }
-        }
-    }
-
     if (texBarrier_) {
         dkCmdBufBarrier(cb, DkBarrier_Fragments, DkInvalidateFlags_Image);
         texBarrier_ = false;
@@ -1530,40 +2441,155 @@ bool Renderer::on_draw(const Event& ev) {
     // Uniforms: reuse the vertex and state blocks of this slot when they match
     // the last draw (many draws share one TEV state; without this the 6 MB UBO
     // ring fills in about 4096 draws and the command list must be split).
+    // Fit already pillarboxed THP quads once. Align an EFB silhouette
+    // with its source when the wide UI projection compressed the overlay.
+    float correctedVp[4];
+    const float* drawVp = st.viewport;
+    const bool silhouette = shadowFs && ev.efb_tex[0] >= 0 &&
+                            ev.efb_tex[0] == ev.efb_tex[1];
+    if (!map && (movieQuad || silhouette) && ev.verts.size() >= 4 && ev.verts.size() <= 8) {
+        float left=1e9f, right=-1e9f, top=1e9f, bottom=-1e9f;
+        float u0=1e9f, u1=-1e9f;
+        bool valid=true;
+        for (const auto& vert : ev.verts) {
+            const float w=vert.pos[3];
+            if (!(w > 0.00001f)) {valid=false; break;}
+            const float x=drawVp[0]+(0.5f+0.5f*vert.pos[0]/w)*drawVp[2];
+            const float y=drawVp[1]+(0.5f-0.5f*vert.pos[1]/w)*drawVp[3];
+            if (!std::isfinite(x) || !std::isfinite(y)) {valid=false; break;}
+            left=std::min(left,x); right=std::max(right,x);
+            top=std::min(top,y); bottom=std::max(bottom,y);
+            if (silhouette) {
+                const float q=vert.uv[0][2];
+                if (!(q > 0.00001f)) {valid=false; break;}
+                const float u=vert.uv[0][0]/q;
+                u0=std::min(u0,u); u1=std::max(u1,u);
+            }
+        }
+        const float span=right-left;
+        float wanted=span, origin=left;
+        if (valid && movieQuad && span>=430 && span<=612 && top>=-8 &&
+            top<=8 && bottom>=440 && bottom<=456) {
+            // 456 of the 608 visible columns -> 960 of 1280 pixels.
+            nativeMovie_=true;
+            wanted=456.0f;
+            origin=76.0f;
+        } else if (valid && movieQuad && span>=456 && span<=612 && top<-8 && bottom>456) {
+            // V38: chapter movies overfill the 4:3 picture on all sides, in proportion.
+            // Keep that, and black out the sides a 4:3 screen never showed.
+            nativeMovie_=true;
+        } else if (valid && silhouette && span>32 && u0>=-0.025f && u1<=1.025f && u1>u0) {
+            const unsigned slot=unsigned(ev.efb_tex[0]) % kCopySlots;
+            const float sourceSpan=(u1-u0)*copyGuestW_[slot];
+            const float sourceX=copyGuestX_[slot]+u0*copyGuestW_[slot];
+            // Only correct known wide compression. Keep partial effects,
+            // intentional translations, stale copies and other TEV passes intact.
+            if (copyId_[slot]==ev.efb_tex[0] && sourceSpan>0 &&
+                span>0.69f*sourceSpan && span<0.85f*sourceSpan &&
+                std::abs(left+span*0.5f-sourceX-sourceSpan*0.5f)<16.0f) {
+                wanted=sourceSpan;
+                origin=sourceX;
+            }
+        }
+        const int fill=movieQuad && nativeMovie_ ? menu_state().movie.load(std::memory_order_relaxed) : 0;
+        if (valid && span>0 && (wanted!=span || origin!=left || fill)) {
+            const float factor=wanted/span;
+            std::memcpy(correctedVp,drawVp,sizeof correctedVp);
+            correctedVp[0]=origin+(drawVp[0]-left)*factor;
+            correctedVp[2]=drawVp[2]*factor;
+            // V39: grow the 4:3 picture (456 x 448 guest pixels around the centre) over the
+            // whole screen: 1 stretches it sideways, 2 also cuts off the top and bottom.
+            if (fill) {
+                constexpr float grow=608.f/456.f;
+                correctedVp[0]=304.f+(correctedVp[0]-304.f)*grow;
+                correctedVp[2]*=grow;
+                if (fill==2) {
+                    correctedVp[1]=224.f+(correctedVp[1]-224.f)*grow;
+                    correctedVp[3]*=grow;
+                }
+            }
+            drawVp=correctedVp;
+        }
+        static unsigned loggedMovie=0, loggedShadow=0;
+        unsigned& logged=movieQuad?loggedMovie:loggedShadow;
+        if (valid && logged<3) {
+            ++logged;
+            fepor::rt::log_printf("wide layout: %s x %.2f width %.2f -> x %.2f width %.2f, y %.2f..%.2f\n",
+                movieQuad?"video":"outline",left,span,origin,wanted,top,bottom);
+        }
+    }
     DkGpuAddr vpAddr, stAddr;
-    if (s.hasVp && s.vpPick == uvPick && s.vp[0] == st.viewport[0] && s.vp[1] == st.viewport[1] &&
-        s.vp[2] == st.viewport[2] && s.vp[3] == st.viewport[3]) {
+    const unsigned fogged = st.fog.on() ? 1 : 0;
+    const bool fogCurve = st.fog.a[3] > 3.f;  // only the generic shaders have the exponential curves
+    VertUbo v{{drawVp[0],drawVp[1],drawVp[2],drawVp[3]},
+              {0.5f*float(fepor::rt::kEfbW),0,0,0}, {float(uvPick),0,0,0}, {}, {}, {}};
+    if (fogged) {
+        const auto& f = st.fog;
+        v = {{v.vp[0],v.vp[1],v.vp[2],v.vp[3]}, {v.efb[0],0,0,0}, {v.pick[0],0,0,0},
+             {f.a[0],f.a[1],f.a[2],f.c[3]}, {f.b[0],f.b[1],f.b[2],f.a[3]}, {f.c[0],std::sqrt(std::max(f.b[3],0.f)),0,0}};
+    }
+    if (map) {
+        if (s.prevMapUbo && !std::memcmp(s.prevMapUbo,&v,sizeof v) &&
+            !std::memcmp(s.prevMapUbo+sizeof v,&map->u,sizeof map->u)) {
+            vpAddr=s.prevMapAddr;
+        } else {
+            auto* dst=alloc_ubo(sizeof(MapUbo),vpAddr);
+            std::memcpy(dst,&v,sizeof v);
+            std::memcpy(dst+sizeof v,&map->u,sizeof map->u);
+            s.prevMapUbo=dst;
+            s.prevMapAddr=vpAddr;
+        }
+    } else if (s.hasVp && !std::memcmp(&s.vp, &v, sizeof v)) {
         vpAddr = s.vpAddr;
     } else {
         uint8_t* pu = alloc_ubo(sizeof(VertUbo), vpAddr);
-        VertUbo vubo{{st.viewport[0], st.viewport[1], st.viewport[2], st.viewport[3]},
-                     {0.5f * (float)fepor::rt::kEfbW, 0, 0, 0},
-                     {(float)uvPick, 0, 0, 0}};
-        std::memcpy(pu, &vubo, sizeof vubo);
+        std::memcpy(pu, &v, sizeof v);
         s.hasVp = true;
         s.vpAddr = vpAddr;
-        s.vpPick = uvPick;
-        std::memcpy(s.vp, st.viewport, sizeof s.vp);
+        s.vp = v;
     }
-    {
-        StateKey key;
-        uint32_t* kw = key.w;
-        *kw++ = stages;
-        *kw++ = fastMode;
-        *kw++ = st.alpha_compare;
-        for (int r = 0; r < 4; r++)
-            for (int k = 0; k < 4; k++) *kw++ = (uint32_t)st.tev_regs[r][k];
-        for (int r = 0; r < 4; r++)
-            *kw++ = pack4(st.konst[r][0], st.konst[r][1], st.konst[r][2], st.konst[r][3]);
-        for (int r = 0; r < 4; r++) *kw++ = pack4(st.swaps[r][0], st.swaps[r][1], st.swaps[r][2], st.swaps[r][3]);
-        for (uint32_t n2 = 0; n2 < stages; n2++) {
-            const GxTevStage& ts = st.tev[n2];
-            *kw++ = ts.color_env;
-            *kw++ = ts.alpha_env;
-            *kw++ = pack4(ts.texmap, ts.texcoord, ts.tex_enable, ts.chan);
-            *kw++ = pack4(ts.konst_color, ts.konst_alpha, 0, 0);
+    // Each exact TEV match samples consecutive maps starting at zero.
+    // Keep the original programs for EFB copies and UI. Include variant
+    // in the binding cache so a copy can follow an ordinary draw safely.
+    bool direct=!fogCurve && tevKind>=4 && tevKind<=8 && !areaCandidate && (map || st.perspective)
+        && usedMaps==((1u<<stages)-1u) && (ev.used_tex & usedMaps)==usedMaps;
+    if(direct) {
+        for(unsigned idx=0;idx<stages;++idx)
+            if(ev.efb_tex[idx]>=0) { direct=false; break; }
+        if(direct) ++directDraws_;
+    }
+    if(direct) {
+        // Only these fields are read by the 2-5 stage direct programs.
+        DirectBlock data{};
+        for(unsigned i=0;i<stages;++i) {
+            data.scale[i][0]=tex[i][0];
+            data.scale[i][1]=tex[i][1];
         }
-        const uint32_t keyWords = (uint32_t)(kw - key.w);
+        auto alpha=[&](unsigned i) {
+            int k=st.tev[i].konst_alpha;
+            if(k<=7) return 1.f-.125f*float(k);
+            if(k>=16 && k<=31) return float(st.konst[k&3][(k-16)>>2])/255.f;
+            return 1.f;
+        };
+        if(stages==3) data.factors[0]=alpha(tevKind==8 ? 1 : 0);
+        if(stages>=3) data.factors[1]=alpha(2);
+        if(stages<=3) data.factors[2]=float(st.alpha_compare&255);
+        auto& saved=s.directCache[stages-2];
+        if(saved.valid && std::memcmp(&saved.data,&data,sizeof data)==0) {
+            stAddr=saved.addr;
+            ++directHits_;
+        } else {
+            auto* bytes=alloc_ubo(sizeof data,stAddr);
+            std::memcpy(bytes,&data,sizeof data);
+            saved.data=data;
+            saved.valid=true;
+            saved.addr=stAddr;
+        }
+    } else if (texRepeat && s.hasStateKey && s.stateSerial == st.serial) {
+        stAddr = s.stateAddr;
+    } else {
+        const StateKey& key = tr.key;
+        const uint32_t keyWords = tr.keyWords;
         // Only the maps the active TEV stages reference affect the state
         // block; other maps of the draw (unused slots) can change freely
         // without forcing a rebuild of the 1648-byte block.
@@ -1647,33 +2673,82 @@ bool Renderer::on_draw(const Event& ev) {
             s.stateAddr = stAddr;
             s.hasStateKey = true;
         }
+        // Only a map draw has inputs fixed by the serial (see texRun_).
+        s.stateSerial = map ? texRun_.serial : 0;
     }
     if (!s.hasVpBind || s.boundVp != vpAddr) {
-        dkCmdBufBindUniformBuffer(cb, DkStage_Vertex, 0, vpAddr, sizeof(VertUbo));
+        dkCmdBufBindUniformBuffer(cb, DkStage_Vertex, 0, vpAddr, map ? sizeof(MapUbo) : sizeof(VertUbo));
         s.hasVpBind = true;
         s.boundVp = vpAddr;
     }
     if (!s.hasStBind || s.boundSt != stAddr) {
-        dkCmdBufBindUniformBuffer(cb, DkStage_Fragment, 0, stAddr, sizeof(FeporStateBlock));
+        dkCmdBufBindUniformBuffer(cb, DkStage_Fragment, 0, stAddr, direct ? sizeof(DirectBlock) : sizeof(FeporStateBlock));
         s.hasStBind = true;
         s.boundSt = stAddr;
     }
 
-    if (!s.hasShaders || s.shaderKind != shaderKind) {
+    if (fogged) {
+        FogUbo f;
+        std::memcpy(&f, v.fogA, sizeof f);
+        if (!s.hasFog || std::memcmp(&s.fog, &f, sizeof f) != 0) {
+            std::memcpy(alloc_ubo(sizeof f, s.fogAddr), &f, sizeof f);
+            s.fog = f;
+            s.hasFog = true;
+            s.hasFogBind = false;
+        }
+        if (!s.hasFogBind) {
+            dkCmdBufBindUniformBuffer(cb, DkStage_Fragment, 1, s.fogAddr, sizeof(FogUbo));
+            s.hasFogBind = true;
+        }
+    }
+
+    // GX five-generator packets never use the indexed matrix palette.
+    // Only the exact direct fragment programs omit secondary colour.
+    const bool rigid=direct && map && map->u.nm[1][3]==5.f && map->u.nm[2][3]>0.f &&
+        map->u.flags[3]<=2.f;  // light falloff is only in map.vert
+    // coord() emits Q=1 for identity rows or non-projective generators.
+    // Unknown/missing generators stay on the normal divide path.
+    bool affine=direct && tevKind!=8 && map && map->u.nm[1][3]>=float(stages);
+    if(affine){
+        for(unsigned j=0;j<stages;++j){
+            const auto& info=map->u.info[j];
+            if(info[1]==0.f && info[3]!=0.f){affine=false;break;}
+        }
+    }
+    rigidCount_+=rigid;
+    affineCount_+=affine;
+    const uint16_t shaderKey=uint16_t(shaderKind | (map?16:0) | (direct?32:0) |
+                                      (rigid?64:0) | (affine?128:0) | (fogged<<8));
+    // V19: the generic paths (fepor_fast / fepor1 / fepor) run a shader built
+    // for this exact TEV configuration when the build has one.
+    DkShader const* specFs = nullptr;
+    if (specOn_ && !direct && !fogCurve && (shaderKind <= 2 || shaderKind == 8)) specFs = spec_shader(ev);
+    if (!s.hasShaders || s.shaderKind != shaderKey || s.specFs != specFs) {
         const bool oneStage = shaderKind == 1 || shaderKind == 2;
-        DkShader const* fs = shaderKind == 2 ? &fsFeporFast_ : shaderKind == 3 ? &fsShadow_
-            : shaderKind == 4 ? &fsTev5_ : shaderKind == 5 ? &fsTev4_
-            : shaderKind == 6 ? &fsTev3_ : shaderKind == 7 ? &fsTev2_
-            : shaderKind == 1 ? &fsFepor1_ : &fsFepor_;
-        DkShader const* shaders[2] = {oneStage ? &vsFepor1_ : &vsFepor_, fs};
+        const unsigned g = fogged;
+        DkShader const* fs = specFs ? specFs : affine ? &affineFs_[g][stages-2]
+            : direct ? (tevKind == 8 ? &direct3b_[g] : &directFs_[g][stages-2])
+            : shaderKind == 2 ? &fsFeporFast_[g] : shaderKind == 3 ? &fsShadow_[g]
+            : shaderKind == 4 ? &fsTev5_[g] : shaderKind == 5 ? &fsTev4_[g]
+            : shaderKind == 6 ? &fsTev3_[g] : shaderKind == 7 ? &fsTev2_[g]
+            : shaderKind == 1 ? &fsFepor1_[g] : &fsFepor_[g];
+        DkShader const* shaders[2] = {rigid ? &rigid5_[g] : map ? &vsMap_[g] : oneStage && !g ? &vsFepor1_ : &vsFepor_[g], fs};
         dkCmdBufBindShaders(cb, DkStageFlag_GraphicsMask, shaders, 2);
         s.hasShaders = true;
-        s.shaderKind = (uint8_t)shaderKind;
+        s.shaderKind = shaderKey;
+        s.specFs = specFs;
     }
-    if (!s.hasTex || std::memcmp(s.texHandles, handles, sizeof handles) != 0) {
-        dkCmdBufBindTextures(cb, DkStage_Fragment, 0, handles, 8);
-        std::memcpy(s.texHandles, handles, sizeof handles);
-        s.hasTex = true;
+    // Preserve all eight bindings, including white fallback slots.
+    // Invalidated command buffers always receive the full table.
+    unsigned firstSlot=0,endSlot=8;
+    if(s.hasTex){
+        while(firstSlot<endSlot && s.texHandles[firstSlot]==handles[firstSlot])++firstSlot;
+        while(firstSlot<endSlot && s.texHandles[endSlot-1]==handles[endSlot-1])--endSlot;
+    }
+    if(firstSlot<endSlot){
+        dkCmdBufBindTextures(cb,DkStage_Fragment,firstSlot,handles+firstSlot,endSlot-firstSlot);
+        std::memcpy(s.texHandles+firstSlot,handles+firstSlot,(endSlot-firstSlot)*sizeof(handles[0]));
+        s.hasTex=true;
     }
 
     const DkScissor sc{(uint32_t)sx0, (uint32_t)sy0, (uint32_t)(sx1 - sx0 + 1), (uint32_t)(sy1 - sy0 + 1)};
@@ -1694,11 +2769,15 @@ bool Renderer::on_draw(const Event& ev) {
         s.keyCull = st.cull;
     }
 
-    const uint32_t bm = st.blend_mode;
+    // V37: subtract (bit 11) is destination minus source on the hardware: it wins
+    // over the enable bit and ignores the factors. With them the menus lost their
+    // moving light, whose source alpha is 0.
+    uint32_t bm = st.blend_mode;
+    if (bm & 0x800u) bm = (bm & ~0x7e0u) | 0x121u;
     if (s.keyBm != bm) {
         DkColorState cs{};
         dkColorStateDefaults(&cs);
-        cs.blendEnableMask = (bm & 1) ? 1u : 0u;
+        cs.blendEnableMask = bm & 1u;
         dkCmdBufBindColorState(cb, &cs);
         DkBlendState bs{};
         dkBlendStateDefaults(&bs);
@@ -1740,7 +2819,13 @@ bool Renderer::on_draw(const Event& ev) {
         s.keyZm = zm;
     }
 
-    if (!s.hasAttr || s.attrNuv != nuv || s.attrStride != stride) {
+    // All packed GPU draws share one layout. An untextured CPU draw
+    // also has stride 24, but needs different attribute types.
+    // V34: a fogged one-stage draw runs fepor.vert, where the coordinate set
+    // the stage samples takes the place of the first one.
+    const uint32_t firstUv = !map && fogged && (shaderKind == 1 || shaderKind == 2) && uvPick < nuv ? uvPick : 0;
+    const uint32_t layoutKey = map ? 0x100u : nuv | firstUv << 4;
+    if (!s.hasAttr || s.attrNuv != layoutKey || s.attrStride != stride) {
         DkVtxAttribState attr[11]{};
         auto set_attrib = [](DkVtxAttribState& a, uint32_t off, DkVtxAttribSize sz, DkVtxAttribType ty) {
             a.bufferId = 0;
@@ -1755,7 +2840,7 @@ bool Renderer::on_draw(const Event& ev) {
         set_attrib(attr[2], 20, DkVtxAttribSize_4x8, DkVtxAttribType_Unorm);
         for (int k = 0; k < 8; k++) {
             if ((uint32_t)k < nuv) {
-                set_attrib(attr[3 + k], (uint32_t)(24 + 12 * k), DkVtxAttribSize_3x32, DkVtxAttribType_Float);
+                set_attrib(attr[3 + k], 24u + 12u * (k == 0 ? firstUv : (uint32_t)k), DkVtxAttribSize_3x32, DkVtxAttribType_Float);
             } else {
                 attr[3 + k] = {};
                 attr[3 + k].isFixed = 1;
@@ -1764,15 +2849,24 @@ bool Renderer::on_draw(const Event& ev) {
                 attr[3 + k].type = DkVtxAttribType_Float;
             }
         }
+        if (map) {
+            for (int i=0;i<6;i++) set_attrib(attr[i],4*i,DkVtxAttribSize_4x8,
+                i==3 ? DkVtxAttribType_Unorm : DkVtxAttribType_Uint);
+            for (int i=6;i<11;i++) { attr[i].isFixed=1; attr[i].offset=0; }
+        }
         DkVtxBufferState vbs{stride, 0};
         dkCmdBufBindVtxAttribState(cb, attr, 11);
         dkCmdBufBindVtxBufferState(cb, &vbs, 1);
         s.hasAttr = true;
-        s.attrNuv = nuv;
+        s.attrNuv = layoutKey;
         s.attrStride = stride;
     }
     dkCmdBufBindVtxBuffer(cb, 0, vgpu, (uint32_t)vbytes);
-    dkCmdBufDraw(cb, prim, (uint32_t)out_n, 1, 0, 0);
+    if(useIndex){
+        dkCmdBufBindIdxBuffer(cb,DkIdxFormat_Uint16,vgpu+vbytes);
+        dkCmdBufDrawIndexed(cb,prim,uint32_t(out_n),1,0,0,0);
+    }else dkCmdBufDraw(cb, prim, (uint32_t)out_n, 1, 0, 0);
+    if (++chunkDraws_ >= kChunkDraws) submit_chunk();
     draws_++;
     return true;
 }
@@ -1798,14 +2892,16 @@ bool Renderer::on_clear(const Event& ev) {
 
 bool Renderer::on_copy(const Event& ev) {
     const uint32_t slotc = (uint32_t)(ev.copy_id % (int64_t)kCopySlots);
-    const int scale = (int)efb_scale(resIndex_);
+    const auto grid = nativeGrid(resIndex_);
     const int wx = (int)ev.x;
-    const int cx0 = std::clamp(wx * scale, 0, (int)efbW_ - 1);
-    const int cy0 = std::clamp((int)ev.y * scale, 0, (int)efbH_ - 1);
-    const int cx1 = std::clamp((wx + (int)ev.w) * scale, 0, (int)efbW_);
-    const int cy1 = std::clamp((int)(ev.y + ev.h) * scale, 0, (int)efbH_);
+    const int cx0 = std::clamp(grid.x(wx), 0, (int)efbW_ - 1);
+    const int cy0 = std::clamp(grid.y((int)ev.y), 0, (int)efbH_ - 1);
+    const int cx1 = std::clamp(grid.x((wx + (int)ev.w)), 0, (int)efbW_);
+    const int cy1 = std::clamp(grid.y((int)(ev.y + ev.h)), 0, (int)efbH_);
     copyW_[slotc] = (uint32_t)std::max(1, cx1 - cx0);
     copyH_[slotc] = (uint32_t)std::max(1, cy1 - cy0);
+    copyGuestX_[slotc] = float(wx);
+    copyGuestW_[slotc] = float(ev.w);
     copyId_[slotc] = ev.copy_id;
     if (cx0 >= cx1 || cy0 >= cy1) return true;  // empty rect: no copy needed
     if (!reserve(256, 0)) return true;
@@ -1860,7 +2956,99 @@ void Renderer::bind_copy_states(DkCmdBuf cb) {
     dkCmdBufBindDepthStencilState(cb, &dss);
 }
 
+static unsigned omittedSwaps = 0;  // render thread only
+
+// V28/V32: display queue level.
+// V28 skipped a swap after three long waits to empty a full queue. That also
+// removed the image in reserve, so the next slightly late frame missed its
+// refresh, filled the queue again and cost another skip. Now the game clock is
+// steered to keep a short wait (display_next_vi), and a swap is only skipped when
+// the queue stays full for most of a second in spite of that.
+struct SwapDrain {
+    static constexpr uint64_t kMs = 19200;           // system ticks
+    static constexpr uint64_t kFull = kMs * 3;       // CPU wait that means "too full"
+    static constexpr uint64_t kStuck = kMs * 6;
+    static constexpr uint64_t kThinNs = 2000000;     // GPU wait below this: no reserve
+    static constexpr unsigned kStuckFrames = 60;
+    unsigned full = 0, thin = 0, stuck = 0;          // consecutive frames
+    // cpu: ticks in acquire; gpuNs: how long the GPU waited for the image (a
+    // frame or two ago), which is where a small reserve shows up.
+    int waited(uint64_t cpu, uint64_t gpuNs) {
+        full = cpu >= kFull ? full + 1 : 0;
+        thin = cpu < kMs && gpuNs < kThinNs ? thin + 1 : 0;
+        stuck = cpu >= kStuck ? stuck + 1 : 0;
+        return full >= 3 ? 1 : thin >= 3 ? -1 : 0;   // one frame is only jitter
+    }
+    bool skip() {
+        if (stuck < kStuckFrames) return false;
+        stuck = 0;
+        return true;
+    }
+};
+static SwapDrain swapDrain;
+static unsigned drainedSwaps = 0;
+
 bool Renderer::on_present(const Event& ev) {
+    const bool movieMatte=nativeMovie_;
+    // The stats page shares the dialogue rails but also draws a
+    // two-stage outline. Use this frame's pass even on a skipped swap.
+    const bool statsLayer=unitEdge_ && !widePacked_ && !wideMulti_ && panelEdges_==15;
+    const bool dialogMatte=!movieMatte && !unitEdge_ && !widePacked_ && !wideMulti_ && panelEdges_==15;
+    static unsigned reports=0;
+    if (statsLayer && (!unitLast_ || reports<4)) {
+        fepor::rt::log_printf("unit layout: full width, %u face tiles\n",faceMatches_);
+        ++reports;
+    }
+    unitLast_=statsLayer;
+    faceMatches_=0;
+    unitEdge_=false;
+    nativeMovie_=false;
+    panelEdges_=0;
+    static unsigned previousMatte=0;
+    const unsigned matte=movieMatte?(menu_state().movie.load(std::memory_order_relaxed)?0u:1u):dialogMatte?2u:0u;
+    if (matte!=previousMatte) {
+        fepor::rt::log_printf("layout: %s\n", movieMatte?"THP clean edges":dialogMatte?"dialogue centered":"full width");
+        previousMatte=matte;
+    }
+    // Frame-local evidence, independent of FPS or how long a scene lasts.
+    const bool nextBattle = battleHud_;
+    static unsigned wideReports=0;
+    if (nextBattle!=wideBattle_ || (wideBattle_ && wideReports<4 && (wideLeft_ || wideRight_))) {
+        fepor::rt::log_printf("wide HUD: battle %u -> %u packed %u multi %u left %u right %u atlas %u\n",
+            unsigned(wideBattle_),unsigned(nextBattle),widePacked_,wideMulti_,wideLeft_,wideRight_,wideCells_);
+        if (wideBattle_ && (wideLeft_ || wideRight_)) ++wideReports;
+    }
+    wideBattle_=nextBattle;
+    battleHud_=false;
+    if ((sideN_!=0)!=sideWas_) {
+        sideWas_=sideN_!=0;
+        fepor::rt::log_printf("map windows: %s\n", sideWas_?"at the sides":"off");
+    }
+    sideN_=0;
+    widePacked_=wideMulti_=wideLeft_=wideRight_=wideCells_=0;
+    widePanelCur_ ^= 1u;
+    widePanelN_[widePanelCur_] = 0;
+    {
+        static bool talkWas=false;
+        const bool talkNow=talkLeft_||talkRight_;
+        if (talkNow!=talkWas)
+            fepor::rt::log_printf("talk boxes: %s (moved %llu cells, grown %llu tiles)\n",
+                talkNow?"anchored to sides":"off", (unsigned long long)talkShifted_, (unsigned long long)talkGrown_);
+        talkWas=talkNow;
+        talkLeft_=talkRight_=false; talkLeftR_=talkRightL_=0;
+    }
+    const bool drain = !ev.omit_swap && !movieMatte && !menu_state().open.load() &&
+                       swapDrain.skip();
+    if (drain) ++drainedSwaps;
+    if (ev.omit_swap || drain) {
+        // Submit the original EFB work, including copies and the slot fence.
+        // Only bypass the fullscreen blit and swapchain wait for stale frames.
+        flush_list();
+        dkQueueFlush(queue);
+        if (!drain) ++omittedSwaps;
+        gameFrameOpen_ = false;
+        return true;
+    }
     if (!begin_frame()) return false;
     if (!reserve(1024, 0)) return true;
     Slot& s = slots_[curSlot_];
@@ -1871,21 +3059,39 @@ bool Renderer::on_present(const Event& ev) {
     const uint32_t gw = std::min<uint32_t>(std::max<uint32_t>(ev.w, 1), (uint32_t)fepor::rt::kEfbW - gx);
     const uint32_t gh = std::min<uint32_t>(std::max<uint32_t>(ev.h, 1), (uint32_t)fepor::rt::kEfbH - gy);
     // the same rectangle in EFB pixels
-    const uint32_t scale = efb_scale(resIndex_);
-    const uint32_t sx = gx * scale, sy = gy * scale, sw = gw * scale, sh = gh * scale;
-    // fit the picture on the screen and keep its aspect ratio (letterbox)
-    const float fscale = std::min((float)width_ / (float)sw, (float)height_ / (float)sh);
-    const float dw = (float)sw * fscale, dh = (float)sh * fscale;
-    const float dx = ((float)width_ - dw) * 0.5f, dy = ((float)height_ - dh) * 0.5f;
+    const auto grid = nativeGrid(resIndex_);
+    // Use an integer source crop and an equally sized centred viewport.
+    // There is no rescale at 720p. Clear the uncovered pixels to solid black.
+    const bool mask = matte && gx==0 && gy==0 && gw==608 && gh==448;
+    const uint32_t sx=mask ? grid.x(76) : grid.x(gx), sy=grid.y(gy);
+    const uint32_t sw=mask ? grid.x(532)-sx : grid.x(gx+gw)-sx;
+    const uint32_t sh=grid.y(gy+gh)-sy;
+    const float aspect = 16.0f/9.0f;
+    const float baseWidth = std::min(float(width_),float(height_)*aspect);
+    const float dw = mask ? std::round(baseWidth*float(sw)/float(grid.w)) : baseWidth;
+    const float dh = std::min(float(height_), float(width_)/aspect);
+    const float dx = (float(width_)-dw)*0.5f, dy=(float(height_)-dh)*0.5f;
+    const bool coversScreen = dw == float(width_) && dh == float(height_);
 
+    // V15: dkQueueAcquireImage queues a GPU wait for the display to release an
+    // image. Submit the frame's EFB work first so only the present pass waits
+    // for it; before, the whole frame's rendering waited (snapping to vsync).
+    submit_chunk();
     g_render_phase.store(2, std::memory_order_relaxed);
     const uint64_t v0 = armGetSystemTick();
     const int islot = dkQueueAcquireImage(queue, swapchain_);
-    vsyncNs_ += armGetSystemTick() - v0;
+    const uint64_t acquireTicks = armGetSystemTick() - v0;
+    vsyncNs_ += acquireTicks;
+    fepor::rt::display_level(swapDrain.waited(acquireTicks, gpuDisplayWaitNs_), fepor::rt::now_ns());
     g_render_phase.store(0, std::memory_order_relaxed);
     if (islot < 0 || islot >= (int)kSwapImages) {
         fepor::rt::log_printf("render: dkQueueAcquireImage failed (%d)\n", islot);
         return false;
+    }
+    // V7: end of the EFB work for this frame (before the present pass).
+    if (tsMem_) {
+        // V12: work counters removed (diagnostic only)
+        dkCmdBufReportCounter(cb, DkCounter_Timestamp, ts_addr(s, 1));
     }
     // Make the EFB draws visible to the present shader (they may be in the
     // previous frame's command list, so use the full barrier).
@@ -1896,7 +3102,7 @@ bool Renderer::on_present(const Event& ev) {
     dkCmdBufSetScissors(cb, 0, &full, 1);
     DkImageView const* targets[1] = {&dst};
     dkCmdBufBindRenderTargets(cb, targets, 1, nullptr);
-    dkCmdBufClearColorFloat(cb, 0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 1.0f);
+    if (!coversScreen) dkCmdBufClearColorFloat(cb, 0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 1.0f);
 
     DkShader const* shaders[2] = {&vsQuad_, &fsPresent_};
     dkCmdBufBindShaders(cb, DkStageFlag_GraphicsMask, shaders, 2);
@@ -1913,31 +3119,33 @@ bool Renderer::on_present(const Event& ev) {
     dkCmdBufBindVtxAttribState(cb, nullptr, 0);
     dkCmdBufDraw(cb, DkPrimitive_Quads, 4, 1, 0, 0);
 
-    if (menu_state().open.load(std::memory_order_relaxed) && !overlayPixels_.empty()) {
-        const size_t obytes = (size_t)kMenuTextureW * kMenuTextureH * 4;
+    if (overlayVisible_ && !overlayPixels_.empty()) {
+        const uint32_t iw = overlaySize_.w, ih = overlaySize_.h;
+        const size_t obytes = size_t(iw) * ih * 4;
         if (overlayDirty_) {
             const uint32_t st = (s.stagingUsed + 63u) & ~63u;
             if (st + obytes <= kStagingSize) {
                 std::memcpy(s.cpu + kStagingOff + st, overlayPixels_.data(), obytes);
                 s.stagingUsed = (uint32_t)(st + obytes);
                 DkCopyBuf src{s.gpu + kStagingOff + st, 0, 0};
-                DkImageRect rect{0, 0, 0, kMenuTextureW, kMenuTextureH, 1};
+                DkImageRect rect{0, 0, 0, iw, ih, 1};
                 dkCmdBufCopyBufferToImage(cb, &src, &overlayView_, &rect, 0);
                 overlayDirty_ = false;
             }
         }
-        const float oh = (float)width_ * (float)kMenuTextureH / (float)kMenuTextureW;
-        const float oy = ((float)height_ - oh) * 0.5f;
+        // One image pixel is one screen pixel.
+        const uint32_t ox = smallOverlay_ ? height_/60 : (width_-iw)/2;
+        const uint32_t oy = smallOverlay_ ? height_/60 : (height_-ih)/2;
         dkCmdBufBarrier(cb, DkBarrier_Fragments, DkInvalidateFlags_Image);
-        DkViewport ovp{0.0f, oy, (float)width_, oh, 0.0f, 1.0f};
-        DkScissor osc{0, 0, width_, height_};
+        DkViewport ovp{float(ox),float(oy),float(iw),float(ih),0.f,1.f};
+        DkScissor osc{ox,oy,iw,ih};
         dkCmdBufSetViewports(cb, 0, &ovp, 1);
         dkCmdBufSetScissors(cb, 0, &osc, 1);
         DkShader const* oshaders[2] = {&vsQuad_, &fsOverlay_};
         dkCmdBufBindShaders(cb, DkStageFlag_GraphicsMask, oshaders, 2);
         DkGpuAddr oubo;
         uint8_t* op = alloc_ubo(sizeof(OverlayUbo), oubo);
-        OverlayUbo ou{{0.0f, oy, (float)width_, oh}};
+        OverlayUbo ou{{float(ox),float(oy),0,0}};
         std::memcpy(op, &ou, sizeof ou);
         dkCmdBufBindUniformBuffer(cb, DkStage_Fragment, 0, oubo, sizeof(OverlayUbo));
         DkResHandle ohnd = dkMakeTextureHandle(kDescOverlay, sampler_id(0, 0, false));
@@ -1968,7 +3176,10 @@ bool Renderer::on_present(const Event& ev) {
     // copy mid-frame, so nothing else orders them, and the next frame's first
     // draws could overwrite the EFB while the present still samples it (the
     // window then flickers between the real picture and a partly rewritten one).
-    dkCmdBufBarrier(cb, DkBarrier_Fragments, DkInvalidateFlags_Image);
+    dkCmdBufBarrier(cb, DkBarrier_Full, DkInvalidateFlags_Image);
+    if (tsMem_) dkCmdBufReportCounter(cb, DkCounter_Timestamp, ts_addr(s, 2));
+    s.tsPresent = tsMem_ != nullptr;
+    gameFrameOpen_ = false;
     dkCmdBufSignalFence(cb, &s.fence, false);
     flush_data(s);
     DkCmdList list = dkCmdBufFinishList(cb);
@@ -1976,7 +3187,7 @@ bool Renderer::on_present(const Event& ev) {
     g_render_phase.store(3, std::memory_order_relaxed);
     dkQueuePresentImage(queue, swapchain_, islot);
     g_render_phase.store(0, std::memory_order_relaxed);
-    saltynx_present(gw, gh);  // optional SaltyNX FPS/resolution block (no-op without it)
+    saltynx_present(grid.x(gx+gw)-grid.x(gx), sh);  // optional SaltyNX FPS/resolution block (no-op without it)
     frameActive_ = false;
     curSlot_ = (curSlot_ + 1) % kFrames;
     presents_++;
@@ -2017,11 +3228,26 @@ void Renderer::poll_stats(bool force) {
     const uint64_t now = armGetSystemTick();
     const uint64_t ns = armTicksToNs(now - statTick_);
     if (!force && ns < 2000000000ull) return;
+    if (omittedSwaps) {
+        fepor::rt::log_printf("latency: bypassed %u stale swaps with 2+ newer frames ready\n", omittedSwaps);
+        omittedSwaps = 0;
+    }
+    if (drainedSwaps) {
+        fepor::rt::log_printf("latency: skipped %u swaps to empty the display queue\n", drainedSwaps);
+        drainedSwaps = 0;
+    }
     const double secs = (double)ns / 1e9;
+    if (!force && secs > 0) {
+        auto& ms = menu_state();
+        const unsigned fps = unsigned(double(presents_) / secs + 0.5);
+        if (ms.fps.exchange(fps, std::memory_order_relaxed) != fps &&
+            (ms.open.load() || ms.counter.load()))
+            ms.revision.fetch_add(1, std::memory_order_relaxed);
+    }
     fepor::rt::log_printf(
         "render: %.1f fps, %llu draws, %llu copies, %u textures (+%llu new, %llu hits), %u image descs, "
         "%llu tex resets, %llu copy clobbers, %llu skipped, %llu multi-stage draws, queue %zu, "
-        "paths %llu/%llu/%llu/%llu, tev %llu, copy fp miss %llu\n",
+        "paths %llu/%llu/%llu/%llu, tev %llu, copy fp miss %llu, spec %llu/%llu\n",
         secs > 0 ? (double)presents_ / secs : 0.0, (unsigned long long)draws_, (unsigned long long)copies_,
         (unsigned)texImages_, (unsigned long long)windowTex_, (unsigned long long)texHits_,
         (unsigned)(nextDesc_ - kDescTexBase), (unsigned long long)texResets_, (unsigned long long)copyClobbers_,
@@ -2029,7 +3255,8 @@ void Renderer::poll_stats(bool force) {
         queue_ ? queue_->pending() : (size_t)0,
         (unsigned long long)fastDraws_, (unsigned long long)oneDraws_,
         (unsigned long long)shadowDraws_, (unsigned long long)genDraws_, (unsigned long long)tevDraws_,
-        (unsigned long long)fepor::rt::frame_queue_copy_fp_misses_and_reset());
+        (unsigned long long)fepor::rt::frame_queue_copy_fp_misses_and_reset(),
+        (unsigned long long)specDraws_, (unsigned long long)specMisses_);
     {
         // busyNs_ and presentNs_ hold system ticks (19.2 MHz), not nanoseconds.
         const uint64_t busy = armTicksToNs(busyNs_);
@@ -2044,26 +3271,43 @@ void Renderer::poll_stats(bool force) {
                               (unsigned long long)(qwait_ns / 1000000ull),
                               (unsigned long long)(present_ns / 1000000ull));
         const uint64_t gx = fepor::rt::g_guest_perf.gx_feed_ns.exchange(0, std::memory_order_relaxed);
-        const uint64_t dec = fepor::rt::g_guest_perf.decode_ns.exchange(0, std::memory_order_relaxed);
-        const uint64_t sink = fepor::rt::g_guest_perf.sink_ns.exchange(0, std::memory_order_relaxed);
-        const uint64_t snap = fepor::rt::g_guest_perf.snap_ns.exchange(0, std::memory_order_relaxed);
         const uint64_t flush_wait = fepor::rt::g_guest_perf.flush_wait_ns.exchange(0, std::memory_order_relaxed);
         const uint64_t switches = fepor::rt::sched_switches();
         const uint64_t switch_delta = switches - statSwitches_;
         statSwitches_ = switches;
-        fepor::rt::log_printf("render: guest timing: gx feed %llu ms, vertex decode %llu ms, sink %llu ms (snap %llu ms), guest waits for gx %llu ms, guest switches %llu\n",
-                              (unsigned long long)(gx / 1000000ull), (unsigned long long)(dec / 1000000ull),
-                              (unsigned long long)(sink / 1000000ull), (unsigned long long)(snap / 1000000ull),
-                              (unsigned long long)(flush_wait / 1000000ull), (unsigned long long)switch_delta);
+        fepor::rt::log_printf("render: guest timing: gx feed %llu ms, guest waits for gx %llu ms, guest switches %llu\n",
+                              (unsigned long long)(gx / 1000000ull), (unsigned long long)(flush_wait / 1000000ull),
+                              (unsigned long long)switch_delta);
+        // Link registers identify guest return sites, not exact instruction
+        // addresses. Sort and report off the guest thread.
+        static uint32_t sites[fepor::rt::GuestPerf::capacity];
+        const uint32_t samples = fepor::rt::g_guest_perf.drain(sites);
+        if (samples) {
+            std::sort(sites, sites+samples);
+            struct Site { uint32_t addr, hits; };
+            Site top[10]{};
+            for (uint32_t i=0, j; i<samples; i=j) {
+                j=i+1;
+                while (j<samples && sites[j]==sites[i]) ++j;
+                Site item{sites[i],j-i};
+                for (auto& best : top)
+                    if (item.hits > best.hits) std::swap(item,best);
+            }
+            char line[400];
+            int at = std::snprintf(line, sizeof line, "guest lr: %u samples", samples);
+            for (const auto& t : top)
+                if (t.hits) at += std::snprintf(line + at, sizeof line - (size_t)at, " %08x/%u", t.addr, t.hits);
+            fepor::rt::log_printf("%s\n", line);
+        }
         const uint64_t frames = presents_;
         const double inv = frames ? 1.0 / (double)frames : 0.0;
         fepor::rt::log_printf(
             "render: per frame (avg of %llu): queue wait %.2f ms, present %.2f ms (vsync %.2f ms), "
-            "texture upload %.2f ms (%.0f KB), snapshot copy %.2f ms, fence wait %.2f ms\n",
+            "texture upload %.2f ms (%.0f KB), fence wait %.2f ms\n",
             (unsigned long long)frames,
             (double)qwait_ns * inv / 1e6, (double)present_ns * inv / 1e6, (double)vsync_ns * inv / 1e6,
             (double)texUploadNs_ * inv / 1e6, (double)texUploadBytes_ * inv / 1024.0,
-            (double)snap * inv / 1e6, (double)fence_ns * inv / 1e6);
+            (double)fence_ns * inv / 1e6);
         busyNs_ = 0;
         presentNs_ = 0;
         fenceNs_ = 0;
@@ -2073,92 +3317,114 @@ void Renderer::poll_stats(bool force) {
     }
     statTick_ = now;
     draws_ = copies_ = presents_ = 0;
+    fepor::rt::log_printf("map gpu: %u draws, %u reused\n",mapDraws_,mapHits_);
+    if(meshInput_) fepor::rt::log_printf("geometry-v3: %llu input, %llu hidden (%llu draws), %llu repeats (%llu indexed draws)\n",
+        (unsigned long long)meshInput_,(unsigned long long)meshHidden_,(unsigned long long)meshRejected_,
+        (unsigned long long)meshRepeat_,(unsigned long long)meshIndexed_);
+    if(meshInput_) fepor::rt::log_printf("gpu-v4: rigid %llu, affine %llu, direct %llu\n",
+        (unsigned long long)rigidCount_,(unsigned long long)affineCount_,(unsigned long long)directDraws_);
+    if(longestWait_) fepor::rt::log_printf("dialogue-v5: safe peak fence %.2f ms\n",
+        double(armTicksToNs(longestWait_))/1e6);
+    if(gpuFrames_ || gpuSplit_) {
+        const double inv = gpuFrames_ ? 1.0 / double(gpuFrames_) : 0.0;
+        fepor::rt::log_printf("gpu-v7: %u frames, busy avg %.2f ms (present pass %.2f ms), peak %.2f ms, %u split; "
+            "gpu-v23 work avg %.2f ms, peak %.2f ms\n",
+            gpuFrames_, double(gpuBusyNs_) * inv / 1e6, double(gpuPresentNs_) * inv / 1e6,
+            double(gpuPeakNs_) / 1e6, gpuSplit_, double(gpuWorkNs_) * inv / 1e6, double(gpuWorkPeakNs_) / 1e6);
+    }
+    gpuBusyNs_=gpuPresentNs_=gpuPeakNs_=0;
+    gpuWorkNs_=gpuWorkPeakNs_=0;
+    if(wideKeptRun_ || wideKeptPanel_)
+        fepor::rt::log_printf("wide-v7: kept %llu cells in panels, %llu in centred runs\n",
+            (unsigned long long)wideKeptPanel_, (unsigned long long)wideKeptRun_);
+    wideKeptRun_=wideKeptPanel_=0;
+    gpuFrames_=gpuSplit_=0;
+    longestWait_=0;
+    rigidCount_=affineCount_=0;
+    meshInput_=meshRepeat_=meshHidden_=meshIndexed_=meshRejected_=0;
+    mapDraws_=mapHits_=0;
+    if(mipTex_ || mipDraws_)
+        fepor::rt::log_printf("mip-v9: %llu new mipmapped textures, %llu draws sampled with mips\n",
+            (unsigned long long)mipTex_,(unsigned long long)mipDraws_);
+    mipTex_ = mipDraws_ = 0;
     windowTex_ = 0;
     texHits_ = 0;
     movieDraws_ = 0;
+    if(photoDraws_ || directDraws_)
+        fepor::rt::log_printf("map-fast: area photos %llu, direct TEV %llu of %llu\n",
+            (unsigned long long)photoDraws_,(unsigned long long)directDraws_,(unsigned long long)tevDraws_);
+    fepor::rt::log_printf("scene-v2: state reuse %llu/%llu, counter %d\n",
+        (unsigned long long)directHits_,(unsigned long long)directDraws_,
+        menu_state().counter.load());
+    directHits_=0;
+    photoDraws_=directDraws_=0;
     fastDraws_ = oneDraws_ = shadowDraws_ = genDraws_ = tevDraws_ = 0;
+    specDraws_ = specMisses_ = 0;
 }
 
 
 }  // namespace
 
 bool run_renderer(std::shared_ptr<FrameQueue> queue, void (*on_ready)(), void (*on_tick)()) {
+    fepor::rt::pin_thread("renderer", 2, -1);
     fepor::rt::log_printf("render: creating renderer\n");
     Renderer renderer(queue);
-    if (!renderer.create()) {
+    // Wait until graphics initialization has finished resetting the shared
+    // page. Attach before input, audio and guest workers start.
+    if (!renderer.create() || !saltynx_prepare()) {
         renderer.destroy();
         return false;
     }
     saltynx_start();
     Input input;
     input.start();
-    int appliedRes = menu_state().resolution.load();
+    int appliedRes = renderer.current_resolution();
     fepor::rt::log_printf("render: settings: internal resolution %s\n", resolution_label(appliedRes));
     if (on_ready) on_ready();  // start the guest threads only after the renderer is up
-    AppletOperationMode mode = appletGetOperationMode();
     std::vector<Event> batch;
     batch.reserve(512);
     bool ok = true;
-    uint64_t processed = 0;
-    bool swPending = false;
-    uint64_t swMark = 0;
-    while (appletMainLoop() && !queue->stopped()) {
+    while (appletMainLoop() && !queue->stopped() && !menu_state().quit.load(std::memory_order_relaxed)) {
         bool any = false;
         for (int iter = 0; ok && iter < 4; iter++) {
             queue->take(batch);
             if (batch.empty()) break;
             any = true;
             const uint64_t t0 = armGetSystemTick();
+            unsigned handled = 0;
             for (const Event& ev : batch) {
                 g_render_last_kind.store((int)ev.kind, std::memory_order_relaxed);
-                const uint64_t te = armGetSystemTick();
+                const uint64_t te = ev.kind == EventKind::Present && !ev.omit_swap ? armGetSystemTick() : 0;
                 if (!renderer.handle(ev)) {
                     ok = false;
                     break;
                 }
-                g_render_events.fetch_add(1, std::memory_order_relaxed);
-                if (ev.kind == EventKind::Present) {
+                ++handled;
+                if (ev.kind == EventKind::Present && !ev.omit_swap) {
                     g_render_presents.fetch_add(1, std::memory_order_relaxed);
                     renderer.note_present(armGetSystemTick() - te);
+                    // Only change targets after submitting a complete frame.
+                    const int target=renderer.display_target();
+                    if(target!=appliedRes){
+                        if(!renderer.set_resolution(target) || !renderer.resize()){
+                            ok=false;
+                            break;
+                        }
+                        appliedRes=target;
+                    }
                 }
             }
-            processed += batch.size();
+            g_render_events.fetch_add(handled, std::memory_order_relaxed);
             renderer.note_busy(armGetSystemTick() - t0);
             queue->recycle(batch);  // returns the vertex buffers to the guest side
         }
         if (!ok) break;
-        // Video settings switch between frames: wait only until the events
-        // that were queued when the menu changed are handled. (Waiting for a
-        // completely empty queue can starve: while the renderer is slow the
-        // guest keeps the queue full, and a pending speed-up never applies.)
-        const int wantRes = menu_state().resolution.load(std::memory_order_relaxed);
-        if (wantRes == appliedRes) {
-            swPending = false;
-        } else if (!swPending) {
-            swPending = true;
-            swMark = queue->enqueued();
-        }
-        if (swPending && processed >= swMark) {
-            appliedRes = wantRes;
-            if (!renderer.set_resolution(appliedRes)) {
-                ok = false;
-                break;
-            }
-            swPending = false;
-            menu_save();
-        }
         renderer.update_menu();
         if (on_tick) on_tick();
-        if (appletGetOperationMode() != mode) {
-            mode = appletGetOperationMode();
-            if (!renderer.resize()) {
-                ok = false;
-                break;
-            }
-        }
         if (!any) queue->wait(1);
         renderer.poll_stats(false);
     }
+    if (menu_state().save.exchange(false)) menu_save();
     input.stop();
     queue->stop();
     renderer.poll_stats(true);

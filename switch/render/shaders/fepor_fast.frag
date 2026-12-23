@@ -29,6 +29,17 @@ layout(std140, binding = 0) uniform FeporState
     vec4 canvas;      // .xy = 1 / copy canvas size in pixels (texel centre clamp)
 } S;
 
+
+// UI area resampling. Negative z marks the source dimensions.
+vec2 uiAreaUV(vec2 uv, vec2 sizePx)
+{
+    vec2 p = uv * sizePx;
+    vec2 footprint = clamp(fwidth(p), vec2(0.0001), vec2(1.0));
+    vec2 boundary = floor(p + 0.5);
+    vec2 center = boundary + clamp((p - boundary) / footprint, vec2(-0.5), vec2(0.5));
+    return clamp(center, vec2(0.5), sizePx - vec2(0.5)) / sizePx;
+}
+
 layout(binding = 0) uniform sampler2D tex0;
 
 float alpha_arg_test(int mode, int aq, int ref)
@@ -64,6 +75,7 @@ vec4 sample0(vec3 uvw)
         st = clamp(st, hcl, ts.xy - hcl);
     } else {
         st = uvn * ts.xy;
+        if (ts.z < 0.0) st = uiAreaUV(st, vec2(-ts.z, ts.w));
     }
     return texture(tex0, st);
 }

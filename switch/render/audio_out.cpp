@@ -92,6 +92,7 @@ void AudioOut::push(uint32_t rate, const int16_t* samples, size_t count) {
 
 void* AudioOut::pump_thread(void* self) {
     AudioOut* a = (AudioOut*)self;
+    fepor::rt::pin_thread("audio pump", 1, 0x2c);
     while (!a->stop_.load(std::memory_order_acquire)) {
         a->pump_once();
         svcSleepThread(2'000'000ULL);  // 2 ms: well below the 10.7 ms output buffer
@@ -131,22 +132,36 @@ void AudioOut::pump_once() {
             if (bufs_[i] == rel || (ob && rel && ob->data == rel->buffer)) busy_[i] = false;
         }
     }
+    int queued = 0;
+    for (bool busy : busy_) queued += busy;
     for (int i = 0; i < kOutBufCount; i++) {
         if (busy_[i]) continue;
         auto* ob = (OutBuf*)bufs_[i];
         int16_t* out = (int16_t*)ob->data;
-        std::lock_guard<std::mutex> lk(mu_);
-        if (logged_pushes_ != pushes_ && (pushes_ == 1 || pushes_ % 200 == 0)) {
-            logged_pushes_ = pushes_;
-            fepor::rt::log_printf("audio: pushes %llu, in frames %llu, out frames %llu, src %u Hz, out %u Hz, peak %llu, underruns %llu\n",
-                         (unsigned long long)pushes_, (unsigned long long)frames_in_,
-                         (unsigned long long)frames_out_, (unsigned)src_rate_, (unsigned)out_rate_,
-                         (unsigned long long)peak_, (unsigned long long)underruns_);
-        } else if (logged_pushes_ < pushes_) {
-            logged_pushes_ = pushes_;
-        }
+        std::unique_lock<std::mutex> lk(mu_);
         const size_t avail = ring_.size() / 2 - ring_pos_;
         const double step = (double)src_rate_ / (double)out_rate_;
+        auto needed = [&](unsigned blocks) {
+            return size_t(cursor_ + (blocks * kOutFrames - 1) * step) + 2;
+        };
+        // Build ~43 ms of real PCM after a drain. Allow short clips to
+        // start after 50 ms, and never queue silence before the first push.
+        if (priming_) {
+            if (avail < 2) return;
+            const uint64_t now = armGetSystemTick();
+            if (!prime_tick_) prime_tick_ = now;
+            if (avail < needed(4) && armTicksToNs(now - prime_tick_) < 50000000ull) return;
+            priming_ = false;
+            prime_tick_ = 0;
+        }
+        if (avail < needed(1)) {
+            if (queued) return;
+            if (avail < 2) {
+                ++underruns_;
+                priming_ = true;
+                return;
+            }
+        }
         const int16_t* src = ring_.empty() ? nullptr : ring_.data() + ring_pos_ * 2;
         bool short_of_data = false;
         for (uint32_t k = 0; k < kOutFrames; k++) {
@@ -164,7 +179,10 @@ void AudioOut::pump_once() {
                 short_of_data = true;
             }
         }
-        if (short_of_data) underruns_++;
+        if (short_of_data) {
+            ++underruns_;
+            priming_ = true;
+        }
         // Consume the source frames behind the cursor, keeping one look-ahead frame.
         if (avail >= 2) {
             size_t adv = (size_t)cursor_;
@@ -182,6 +200,12 @@ void AudioOut::pump_once() {
             const int32_t a = out[k] < 0 ? -(int32_t)out[k] : (int32_t)out[k];
             if ((uint64_t)a > peak_) peak_ = (uint64_t)a;
         }
+        // Neither service calls nor SD writes may block the producer mutex.
+        const bool report = pushes_ - logged_pushes_ >= 400;
+        const auto pushes = pushes_, input = frames_in_;
+        const auto rate = src_rate_;
+        if (report) logged_pushes_ = pushes;
+        lk.unlock();
         ob->b.next = nullptr;
         ob->b.data_size = kBufBytes;
         ob->b.data_offset = 0;
@@ -193,6 +217,13 @@ void AudioOut::pump_once() {
             return;
         }
         busy_[i] = true;
+        ++queued;
+        if (report) {
+            fepor::rt::log_printf("audio: pushes %llu, in frames %llu, out frames %llu, src %u Hz, out %u Hz, peak %llu, starvation events %llu\n",
+                (unsigned long long)pushes, (unsigned long long)input, (unsigned long long)frames_out_,
+                (unsigned)rate, (unsigned)out_rate_, (unsigned long long)peak_, (unsigned long long)underruns_);
+        }
+        if (short_of_data) return;
     }
 }
 

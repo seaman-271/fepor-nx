@@ -110,22 +110,14 @@ void watchdog_thread(int secs) {
     std::_Exit(124);
 }
 
+uint32_t reboot() {
+    uint32_t entry = 0;
+    std::string err;
+    return fepor::rt::reboot_machine(fepor::rt::machine(), g_disc, &entry, &err) ? entry : 0;
+}
+
 void* guest_thread(void* arg) {
-    const uint32_t entry = *(const uint32_t*)arg;
-    fepor::HostFn start = fepor::rt::abi_find_function(entry);
-    if (!start) {
-        std::fprintf(stderr, "host: entry point %08x has no generated function\n", entry);
-        finish(2, "no entry");
-    }
-    auto ctx = std::make_unique<fepor::Context>();
-    *ctx = {};
-    ctx->ram = fepor::rt::machine().ram_ptr();
-    ctx->spr[287] = 0x00083214u;  // Gekko PVR
-    fepor::Context* raw = ctx.get();
-    fepor::rt::sched_init(raw);
-    fepor::rt::hle_run(start, raw);
-    if (fepor::rt::sched_unwinding()) fepor::rt::sched_serve_boot();
-    std::fprintf(stderr, "host: the entry point %08x returned\n", entry);
+    fepor::rt::guest_run(*(const uint32_t*)arg, reboot);
     finish(0, "entry returned");
 }
 

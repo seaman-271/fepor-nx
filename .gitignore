@@ -1,30 +1,28 @@
 # Build output
 switch/build/
-build-rt/
-switch/*.nro
-switch/*.nacp
-switch/*.elf
-switch/*.map
+switch/thirdparty/nxthp/out/
+*.nro
+*.nacp
+*.elf
+*.map
 *.o
 *.a
 
-# Upstream reference clone (public repository, not part of this project)
+# Upstream clone (see README)
 reference/
 
 # Everything derived from the game's disc: never commit any of it
 out/
-gen/
-disc/
-saves/
+sd-card/
 *.iso
 *.gcm
 *.ciso
 *.rvz
 *.gcz
 *.dol
-*.wad
 *.thp
 *.gci
 *.raw
 *.log
-boot.txt
+*.profdata
+*.profraw

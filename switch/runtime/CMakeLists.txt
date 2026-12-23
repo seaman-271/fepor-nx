@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # PC (host) build of the portable runtime linked with the generated game units.
-# The generated units come from tools/gen_game.sh (out/generated, git-ignored).
-# For the Switch build see the top-level switch/Makefile (later phase).
+# The generated units come from tools/prepare_game.sh (out/generated, git-ignored).
+# For the Switch build see switch/Makefile.
 cmake_minimum_required(VERSION 3.25)
 project(fepor_runtime_host LANGUAGES CXX)
 
@@ -19,6 +19,7 @@ set(CORE_SOURCES
   src/machine.cpp
   src/boot.cpp
   src/abi.cpp
+  src/native.cpp
   src/sched.cpp
   src/intr.cpp
   src/hle.cpp
@@ -43,14 +44,15 @@ set(CORE_SOURCES
 file(GLOB GEN_UNITS CONFIGURE_DEPENDS "${GEN_DIR}/unit_*.cpp")
 list(LENGTH GEN_UNITS unit_count)
 if(unit_count LESS 1)
-  message(FATAL_ERROR "no generated units in ${GEN_DIR}: run tools/gen_game.sh first")
+  message(FATAL_ERROR "no generated units in ${GEN_DIR}: run tools/prepare_game.sh first")
 endif()
 
 add_executable(fepor-rt-host host/host_main.cpp host/tev_dump_sink.cpp ${CORE_SOURCES} ${GEN_UNITS})
 target_include_directories(fepor-rt-host PRIVATE include ../include ${GEN_DIR})
 # -O0 keeps the first build fast (about 30 MB of generated C++); the GX decoder,
 # texture decode, frame queue and software renderer are optimised (per draw/pixel work).
-target_compile_options(fepor-rt-host PRIVATE -O0 -fno-omit-frame-pointer)
+set(FEPOR_HOST_OPT "-O0" CACHE STRING "Host optimisation for runtime and generated units (profiling builds use -O2)")
+target_compile_options(fepor-rt-host PRIVATE ${FEPOR_HOST_OPT} -fno-omit-frame-pointer)
 set_source_files_properties(src/gx.cpp src/tex.cpp src/render.cpp src/tev_glsl.cpp ../render/frame_queue.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 find_package(Threads REQUIRED)
 target_link_libraries(fepor-rt-host PRIVATE Threads::Threads)
@@ -59,7 +61,7 @@ target_link_libraries(fepor-rt-host PRIVATE Threads::Threads)
 # and a consumer thread validates every queued event (no deko3d, no GPU).
 add_executable(fepor-queue-test host/queue_test.cpp ${CORE_SOURCES} ${GEN_UNITS})
 target_include_directories(fepor-queue-test PRIVATE include ../include ../render ${GEN_DIR})
-target_compile_options(fepor-queue-test PRIVATE -O0 -fno-omit-frame-pointer)
+target_compile_options(fepor-queue-test PRIVATE ${FEPOR_HOST_OPT} -fno-omit-frame-pointer)
 set_source_files_properties(src/gx.cpp src/tex.cpp ../render/frame_queue.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 target_link_libraries(fepor-queue-test PRIVATE Threads::Threads)
 

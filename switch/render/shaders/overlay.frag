@@ -6,11 +6,10 @@ layout(binding = 0) uniform sampler2D tex;
 
 layout(std140, binding = 0) uniform OverU
 {
-    vec4 dst; // x, y, width, height in screen pixels
+    vec4 dst; // x, y in screen pixels
 } O;
 
 void main()
 {
-    const vec2 uv = (gl_FragCoord.xy - O.dst.xy) / O.dst.zw;
-    outColor = texture(tex, uv);
+    outColor = texelFetch(tex, ivec2(gl_FragCoord.xy - O.dst.xy), 0);
 }

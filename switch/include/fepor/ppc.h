@@ -64,6 +64,10 @@ uint32_t fepor_mftb(uint32_t tbr);
 uint32_t fepor_mfdec(void);
 void fepor_mtdec(uint32_t value);
 void fepor_lc_dma(fepor::Context* c);
+/// V7: host copy of the 16 KiB locked cache at 0xE0000000 (guest byte order),
+/// set by the runtime before guest code runs. fepor_hw_read/fepor_hw_write
+/// serve it first; the battle skinning loop reaches it inline.
+extern uint8_t* fepor_lc;
 uint32_t fepor_hw_read(uint32_t ea, int size);
 void fepor_hw_write(uint32_t ea, uint32_t value, int size);
 /// Append bytes to the GX write-gather pipe (fast path for stores to 0xCC008000).
@@ -97,6 +101,28 @@ inline void hw_write(uint32_t ea, uint32_t value, int size) { fepor_hw_write(ea,
 
 inline bool in_ram(uint32_t ea) { return (ea & 0x3FFFFFFF) < kRamSize; }
 inline uint8_t* host_ptr(uint8_t* m, uint32_t ea) { return m + (ea & 0x3FFFFFFF); }
+
+// V7 locked-cache window. Same bounds as Hw::read/Hw::write (full address,
+// no mirror mask): an access that would cross the end keeps the device path,
+// which reports it. The generic ld*/st* helpers stay unchanged (inlined in
+// every generated function; extra branches there grow the code by ~25%).
+constexpr uint32_t kLcBase = 0xE0000000u;
+constexpr uint32_t kLcSize = 0x4000u;
+inline uint8_t* lc_ptr(uint32_t ea, uint32_t n) {
+    const uint32_t o = ea - kLcBase;
+    return __builtin_expect(o <= kLcSize - n, 1) ? fepor_lc + o : nullptr;
+}
+// Big-endian access of 1, 2 or 4 bytes, the same value Hw::read assembles.
+inline uint32_t lc_load(const uint8_t* p, uint32_t size) {
+    if (size == 4) { uint32_t v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
+    if (size == 2) { uint16_t v; memcpy(&v, p, 2); return __builtin_bswap16(v); }
+    return *p;
+}
+inline void lc_store(uint8_t* p, uint32_t v, uint32_t size) {
+    if (size == 4) { v = __builtin_bswap32(v); memcpy(p, &v, 4); }
+    else if (size == 2) { const uint16_t h = __builtin_bswap16((uint16_t)v); memcpy(p, &h, 2); }
+    else *p = (uint8_t)v;
+}
 
 inline uint8_t ld8(uint8_t* m, uint32_t ea) {
     if (__builtin_expect(in_ram(ea), 1)) return *host_ptr(m, ea);
@@ -161,6 +187,11 @@ inline void st32br(uint8_t* m, uint32_t ea, uint32_t v) { st32(m, ea, __builtin_
 
 inline void dcbz(uint8_t* m, uint32_t ea) {
     ea &= ~31u;
+    if (__builtin_expect(in_ram(ea), 1)) {
+        // MEM1 ends at a cache-line boundary.
+        memset(host_ptr(m, ea), 0, 32);
+        return;
+    }
     for (uint32_t i = 0; i < 32; i += 4) st32(m, ea + i, 0);
 }
 
@@ -306,6 +337,38 @@ FEPOR_INLINE double pfdiv(double a, double b) { return nan_fix(a / b, a, b); }
 FEPOR_INLINE double pfmadd(double a, double c, double b) { return nan_fix(std::fma(a, c, b), a, b, c); }
 FEPOR_INLINE double pfmsub(double a, double c, double b) { return nan_fix(std::fma(a, c, -b), a, b, c); }
 
+#if defined(__aarch64__) && __has_builtin(__builtin_elementwise_fma)
+// Execute both Gekko lanes together. Use the original NaN priority rules
+// before converting to single precision. Keep fused operations fused.
+using PairBits = uint64_t __attribute__((ext_vector_type(2)));
+FEPOR_INLINE v2d pair_force25(v2d c) {
+    const PairBits bits = std::bit_cast<PairBits>(c);
+    const PairBits exp{0x7ff0000000000000ull, 0x7ff0000000000000ull};
+    const PairBits rounded = (bits & 0xfffffffff8000000ull) + (bits & 0x08000000ull);
+    const auto special = (bits & exp) == exp;
+    return std::bit_cast<v2d>(special ? bits : rounded);
+}
+FEPOR_INLINE v2d pair_result(v2d r, v2d a, v2d b, v2d c = {}) {
+    if (__builtin_expect((r.x != r.x) | (r.y != r.y), 0))
+        r = v2d{nan_fix(r.x,a.x,b.x,c.x), nan_fix(r.y,a.y,b.y,c.y)};
+    return round_single(r);
+}
+inline v2d ps_add(v2d a, v2d b) { return pair_result(a+b,a,b); }
+inline v2d ps_sub(v2d a, v2d b) { return pair_result(a-b,a,b); }
+inline v2d ps_div(v2d a, v2d b) { return pair_result(a/b,a,b); }
+inline v2d ps_mul(v2d a, v2d c) {
+    c = pair_force25(c);
+    return pair_result(a*c,a,c);
+}
+inline v2d ps_madd(v2d a, v2d c, v2d b) {
+    c = pair_force25(c);
+    return pair_result(__builtin_elementwise_fma(a,c,b),a,b,c);
+}
+inline v2d ps_msub(v2d a, v2d c, v2d b) {
+    c = pair_force25(c);
+    return pair_result(__builtin_elementwise_fma(a,c,-b),a,b,c);
+}
+#else
 #define FEPOR_PS2(name, expr)                                  \
     inline v2d name(v2d a, v2d b) {                            \
         auto lane = [](double x, double y) { return expr; };   \
@@ -322,6 +385,8 @@ inline v2d ps_madd(v2d a, v2d c, v2d b) {
 inline v2d ps_msub(v2d a, v2d c, v2d b) {
     return v2d{round_single(pfmsub(a.x, force25(c.x), b.x)), round_single(pfmsub(a.y, force25(c.y), b.y))};
 }
+
+#endif
 
 double fres(double v);
 double frsqrte(double v);
@@ -405,18 +470,67 @@ inline double dequant(uint32_t type, int scale, uint8_t* m, uint32_t ea, uint32_
     }
     return v * pow2_scale(-scale);
 }
-inline v2d psq_ld(uint8_t* m, uint32_t ea, uint32_t gqr, uint32_t w) {
+// Specialize once per instruction and access a RAM pair in guest byte order.
+template<unsigned Type>
+FEPOR_INLINE v2d psq_ld_integer(uint8_t* m, uint32_t ea, int scale, uint32_t w) {
+    constexpr bool wide = Type & 1;
+    const uint32_t raw = w ? (wide ? ld16(m, ea) : ld8(m, ea))
+                           : (wide ? ld32(m, ea) : ld16(m, ea));
+    auto unpack = [](uint32_t x) -> double {
+        if constexpr (Type == 7) return (int16_t)x;
+        if constexpr (Type == 6) return (int8_t)x;
+        if constexpr (Type == 5) return (uint16_t)x;
+        return (uint8_t)x;
+    };
+    const double factor = pow2_scale(-scale);
+    if (w) return v2d{unpack(raw) * factor, 1.0};
+    return v2d{unpack(raw >> (wide ? 16 : 8)), unpack(raw)} * fill(factor);
+}
+__attribute__((noinline)) inline v2d psq_ld_general(uint8_t* m, uint32_t ea, uint32_t gqr, uint32_t w) {
     const uint32_t type = gqr >> 16 & 7;
     if (__builtin_expect(type < 4, 1)) {  // float pair (types 1..3 are reserved, same as float)
+        if (!w && (ea & 0x3fffffffu) <= kRamSize - 8) {
+            const uint64_t bits = ld64(m, ea);
+            return v2d{single_to_double(uint32_t(bits >> 32)), single_to_double(uint32_t(bits))};
+        }
         const double a = ldfs(m, ea);
         return w ? v2d{a, 1.0} : v2d{a, ldfs(m, ea + 4)};
     }
     int scale = (int)(gqr >> 24 & 0x3F);
     scale = scale >= 32 ? scale - 64 : scale;
+    // Preserve individual accesses for devices and pairs crossing the RAM boundary.
+    const uint32_t bytes = (type & 1 ? 2u : 1u) * (w ? 1u : 2u);
+    if ((ea & 0x3fffffffu) <= kRamSize - bytes || lc_ptr(ea, bytes)) {
+        switch (type) {
+            case 4: return psq_ld_integer<4>(m, ea, scale, w);
+            case 5: return psq_ld_integer<5>(m, ea, scale, w);
+            case 6: return psq_ld_integer<6>(m, ea, scale, w);
+            case 7: return psq_ld_integer<7>(m, ea, scale, w);
+        }
+    }
     uint32_t sz = 0;
     const double a = dequant(type, scale, m, ea, &sz);
     if (w) return v2d{a, 1.0};
     return v2d{a, dequant(type, scale, m, ea + sz, &sz)};
+}
+// Keep the common RAM path small enough to fold into generated transform
+// loops. Device accesses, integer GQRs and boundary crossings retain the
+// original two-access sequence.
+FEPOR_INLINE v2d psq_ld(uint8_t* m, uint32_t ea, uint32_t gqr, uint32_t w) {
+    const uint32_t off = ea & 0x3fffffffu;
+    if (__builtin_expect((gqr & 0x40000u) == 0 && off <= kRamSize - (w ? 4 : 8), 1)) {
+        if (w) return v2d{single_to_double(ld32(m, ea)), 1.0};
+        const uint64_t words = ld64(m, ea);
+        const uint32_t x = uint32_t(words >> 32), y = uint32_t(words);
+        // A native conversion would quiet a signalling NaN. Preserve its
+        // payload with the reference conversion in that case.
+        if (__builtin_expect((x & 0x7f800000u) == 0x7f800000u ||
+                             (y & 0x7f800000u) == 0x7f800000u, 0))
+            return v2d{single_to_double(x), single_to_double(y)};
+        const v2f pair{std::bit_cast<float>(x), std::bit_cast<float>(y)};
+        return __builtin_convertvector(pair, v2d);
+    }
+    return psq_ld_general(m, ea, gqr, w);
 }
 inline uint32_t quant(double v, uint32_t type, int scale, uint32_t* size) {
     if (type < 4 || type > 7) {
@@ -431,15 +545,45 @@ inline uint32_t quant(double v, uint32_t type, int scale, uint32_t* size) {
         default: *size = 2; return (uint32_t)(int32_t)(std::isnan(v) ? 0 : v <= -32768 ? -32768 : v >= 32767 ? 32767 : (int)v) & 0xFFFF;
     }
 }
-inline void psq_st(uint8_t* m, uint32_t ea, uint32_t gqr, uint32_t w, v2d v) {
+// Specialize once per instruction and access a RAM pair in guest byte order.
+template<unsigned Type>
+FEPOR_INLINE void psq_st_integer(uint8_t* m, uint32_t ea, int scale, uint32_t w, v2d v) {
+    constexpr bool wide = Type & 1;
+    uint32_t size;
+    const uint32_t a = quant(v.x, Type, scale, &size);
+    if (w) {
+        if constexpr (wide) st16(m, ea, a);
+        else st8(m, ea, a);
+        return;
+    }
+    const uint32_t b = quant(v.y, Type, scale, &size);
+    if constexpr (wide) st32(m, ea, (a << 16) | b);
+    else st16(m, ea, (a << 8) | b);
+}
+__attribute__((noinline)) inline void psq_st_general(uint8_t* m, uint32_t ea, uint32_t gqr, uint32_t w, v2d v) {
     const uint32_t type = gqr & 7;
     if (__builtin_expect(type < 4, 1)) {  // float pair
+        if (!w && (ea & 0x3fffffffu) <= kRamSize - 8) {
+            const uint64_t hi = double_to_single(v.x);
+            st64(m, ea, (hi << 32) | double_to_single(v.y));
+            return;
+        }
         stfs(m, ea, v.x);
         if (!w) stfs(m, ea + 4, v.y);
         return;
     }
     int scale = (int)(gqr >> 8 & 0x3F);
     scale = scale >= 32 ? scale - 64 : scale;
+    // Preserve individual accesses for devices and pairs crossing the RAM boundary.
+    const uint32_t bytes = (type & 1 ? 2u : 1u) * (w ? 1u : 2u);
+    if ((ea & 0x3fffffffu) <= kRamSize - bytes || lc_ptr(ea, bytes)) {
+        switch (type) {
+            case 4: return psq_st_integer<4>(m, ea, scale, w, v);
+            case 5: return psq_st_integer<5>(m, ea, scale, w, v);
+            case 6: return psq_st_integer<6>(m, ea, scale, w, v);
+            case 7: return psq_st_integer<7>(m, ea, scale, w, v);
+        }
+    }
     uint32_t sz = 0;
     auto put = [&](uint32_t at, double d) {
         uint32_t q = quant(d, type, scale, &sz);
@@ -449,6 +593,29 @@ inline void psq_st(uint8_t* m, uint32_t ea, uint32_t gqr, uint32_t w, v2d v) {
     };
     put(ea, v.x);
     if (!w) put(ea + sz, v.y);
+}
+
+FEPOR_INLINE void psq_st(uint8_t* m, uint32_t ea, uint32_t gqr, uint32_t w, v2d v) {
+    const uint32_t off = ea & 0x3fffffffu;
+    if (__builtin_expect((gqr & 4u) == 0 && off <= kRamSize - (w ? 4 : 8), 1)) {
+        if (w) {
+            st32(m, ea, double_to_single(v.x));
+            return;
+        }
+        // Truncate the mantissa exactly as stfs does. Values too small for
+        // the normal path need the guest's denormal handling.
+        const uint64_t x = std::bit_cast<uint64_t>(v.x);
+        const uint64_t y = std::bit_cast<uint64_t>(v.y);
+        constexpr uint64_t firstNormal = 897ull << 53;
+        if (__builtin_expect(((x << 1) == 0 || (x << 1) >= firstNormal) &&
+                             ((y << 1) == 0 || (y << 1) >= firstNormal), 1)) {
+            const uint64_t hi = (x & 0xc000000000000000ull) | ((x << 3) & 0x3fffffff00000000ull);
+            const uint64_t lo = ((y >> 32) & 0xc0000000ull) | ((y >> 29) & 0x3fffffffull);
+            st64(m, ea, hi | lo);
+            return;
+        }
+    }
+    psq_st_general(m, ea, gqr, w, v);
 }
 
 }  // namespace fepor

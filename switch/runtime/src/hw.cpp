@@ -33,6 +33,8 @@ constexpr uint32_t kExiStart = 0x6800, kExiEnd = 0x6C00;
 constexpr uint32_t kFifoStart = 0x8000;
 constexpr uint32_t kSiStart = 0x6400, kSiEnd = 0x6500;
 constexpr uint32_t kPiChipId = 0x3024;
+constexpr uint32_t kCpControl = 0x0002;  // bit 4 links the CPU's FIFO to the GPU
+constexpr uint32_t kPiFifoBase = 0x300C, kPiFifoEnd = 0x3010, kPiFifoWptr = 0x3014;
 constexpr uint32_t kPiIntsr = 0x3000;
 constexpr uint32_t kPiIntmsk = 0x3004;
 constexpr uint32_t kViDi = 0x2030;
@@ -148,6 +150,27 @@ public:
 // Forwards to the real sink while noting the events that raise pixel-engine interrupts.
 struct TapSink final : GxSink {
     GxSink* inner = nullptr;
+    // Only the VI thread publishes. All histogram state belongs to the GX worker.
+    std::atomic<uint32_t> vi_count{0};
+    uint32_t last_vi = 0, gaps[4] = {};
+    uint64_t start_ns = 0;
+    void record_frame() {
+        const uint32_t vi = vi_count.load(std::memory_order_relaxed);
+        const uint64_t now = profile_ns();
+        if (start_ns) {
+            ++gaps[std::min<uint32_t>(vi - last_vi, 3)];
+            if (now - start_ns >= 2000000000ull) {
+                log_printf("pacing: VI ticks between XFB copies: 0=%u 1=%u 2=%u 3+=%u over %llu ms\n",
+                           gaps[0], gaps[1], gaps[2], gaps[3],
+                           (unsigned long long)((now - start_ns) / 1000000));
+                for (auto& n : gaps) n = 0;
+                start_ns = now;
+            }
+        } else {
+            start_ns = now;
+        }
+        last_vi = vi;
+    }
     bool finish = false;
     bool has_token = false;
     uint16_t token = 0;
@@ -155,6 +178,7 @@ struct TapSink final : GxSink {
         if (inner) inner->on_draw(d, ram, tluts);
     }
     void on_copy(const GxCopyEfb& c, const uint8_t* ram, const GxTluts& tluts) override {
+        if (c.to_xfb) record_frame();
         if (inner) inner->on_copy(c, ram, tluts);
     }
     void on_finish() override {
@@ -189,6 +213,11 @@ struct Hw::Impl {
     std::unique_ptr<GxSink> sink;
     TapSink tap;                // reused by every burst (was constructed per 32 bytes)
     AudioSink* audio = nullptr;
+    // The game records a display list by pointing the CPU FIFO at a buffer and unlinking it from the GPU.
+    bool gx_linked = false;
+    bool gx_recording = false;
+    uint32_t gx_gather_len = 0;
+    uint8_t gx_gather[32] = {};
     uint16_t pe_intsr = 0;
     uint16_t pe_token = 0;
     bool pe_finish_pending = false;
@@ -214,6 +243,8 @@ struct Hw::Impl {
     uint32_t gx_slot_len[kGxChunks] = {};
     uint8_t* gx_slot_ram[kGxChunks] = {};
     uint32_t gx_prod = 0, gx_cons = 0, gx_pending = 0;
+    // Under gx_mu. On the Switch every notify is a system call, waiter or not.
+    bool gx_worker_asleep = false, gx_guest_waits = false;
     uint32_t gx_cur_len = 0;  // guest thread only
     uint8_t* gx_cur_mem = nullptr;  // guest thread only: current chunk destination (valid while gx_cur_len != 0)
     bool gx_stop = false;
@@ -222,7 +253,12 @@ struct Hw::Impl {
     std::condition_variable gx_work_cv, gx_done_cv;
     std::thread gx_thread;
 
-    Impl() : mem(kSpan, 0), locked(kLockedSize, 0), gx_slot_mem((size_t)kGxChunks * kGxChunkSize) {}
+    Impl() : mem(kSpan, 0), locked(kLockedSize, 0), gx_slot_mem((size_t)kGxChunks * kGxChunkSize) {
+        // V7: generated code reaches the locked cache inline through this
+        // pointer (ppc.h lc_ptr); the vector is never resized.
+        static_assert(kLockedSize == fepor::kLcSize && kLockedBase == fepor::kLcBase);
+        fepor_lc = locked.data();
+    }
 };
 
 Hw::Impl* g_hw_impl = nullptr;
@@ -279,9 +315,10 @@ void trace_vi_line(Hw::Impl& s) {
 // Advance the video timing: raises the retrace interrupt flags (hw.rs vi_tick).
 void vi_tick(Hw::Impl& s, uint64_t now) {
     while (now >= s.vi_next) {
-        s.vi_next += s.vi_period;
+        s.vi_next = s.vi_period == 16683000u ? display_next_vi(s.vi_next, s.vi_period) : s.vi_next + s.vi_period;
         s.retraces += 1;
         g_stats.retraces = s.retraces;
+        s.tap.vi_count.store((uint32_t)s.retraces, std::memory_order_relaxed);
         s.si.retrace(s.retraces);
         for (int i = 0; i < 4; i++) {
             if ((s.vi_di[i] & kViIntEnable) != 0) s.vi_di[i] |= kViIntStatus;
@@ -347,7 +384,10 @@ void gx_submit_locked(Hw::Impl& s) {
     s.gx_prod += 1;
     s.gx_pending += 1;
     s.gx_active.store(s.gx_pending, std::memory_order_release);
-    s.gx_work_cv.notify_one();
+    if (s.gx_worker_asleep) {
+        s.gx_worker_asleep = false;
+        s.gx_work_cv.notify_one();
+    }
     s.gx_cur_len = 0;
 }
 
@@ -360,12 +400,37 @@ void gx_submit_partial(Hw::Impl& s) {
 
 // Make sure the producer's current slot is not still used by the worker.
 void gx_acquire_slot(Hw::Impl& s) {
+    // Only this producer can increase occupancy. Acquire pairs with the
+    // worker releasing its slot after decode, including at ring wraparound.
+    if (s.gx_active.load(std::memory_order_acquire) < kGxChunks) return;
     std::unique_lock<std::mutex> lk(s.gx_mu);
+    s.gx_guest_waits = true;
     s.gx_done_cv.wait(lk, [&] { return s.gx_stop || s.gx_pending < kGxChunks; });
+    s.gx_guest_waits = false;
+}
+
+// Store recorded commands in guest memory, one 32-byte burst at a time like the write-gather pipe.
+void gx_record(Hw::Impl& s, const uint8_t* src, uint32_t n) {
+    uint8_t* ram = s.ram_ptr ? s.ram_ptr : machine().ram.data();
+    for (uint32_t i = 0; i < n; i++) {
+        s.gx_gather[s.gx_gather_len++] = src[i];
+        if (s.gx_gather_len < sizeof s.gx_gather) continue;
+        s.gx_gather_len = 0;
+        const uint32_t reg = be32(&s.mem[kPiFifoWptr]);
+        const uint32_t at = reg & 0x03FFFFE0u;
+        if (at + 32 <= kRamTotal) std::memcpy(ram + at, s.gx_gather, 32);
+        // The end register names the last burst of the buffer; after it the pointer wraps.
+        const uint32_t next = at == (be32(&s.mem[kPiFifoEnd]) & 0x03FFFFE0u)
+                                  ? (be32(&s.mem[kPiFifoBase]) & 0x03FFFFE0u) | 0x04000000u
+                                  : (reg & 0x04000000u) | (at + 32);
+        for (int b = 0; b < 4; b++) s.mem[kPiFifoWptr + b] = (uint8_t)(next >> (24 - 8 * b));
+    }
 }
 
 void gx_append(Hw::Impl& s, const uint8_t* src, uint32_t n) {
     uint32_t off = s.gx_cur_len;
+    // While recording gx_cur_len stays 0, so the inline fast path always ends up here.
+    if (__builtin_expect(off == 0 && s.gx_recording, 0)) return gx_record(s, src, n);
     if (__builtin_expect(off + n > kGxChunkSize, 0)) {
         gx_submit_partial(s);
         off = 0;
@@ -380,17 +445,20 @@ void gx_append(Hw::Impl& s, const uint8_t* src, uint32_t n) {
 
 void gx_worker_loop(Hw::Impl* sp) {
     Hw::Impl& s = *sp;
+    pin_thread("gx worker", 1, -1);
+    // Reuse the completion lock for the next dequeue. Decode outside it.
+    std::unique_lock<std::mutex> lock(s.gx_mu);
     for (;;) {
-        uint32_t slot = 0, len = 0;
-        uint8_t* ram = nullptr;
-        {
-            std::unique_lock<std::mutex> lk(s.gx_mu);
-            s.gx_work_cv.wait(lk, [&] { return s.gx_stop || s.gx_pending != 0; });
-            if (s.gx_pending == 0 && s.gx_stop) break;
-            slot = s.gx_cons % kGxChunks;
-            len = s.gx_slot_len[slot];
-            ram = s.gx_slot_ram[slot];
+        while (!s.gx_stop && s.gx_pending == 0) {
+            s.gx_worker_asleep = true;
+            s.gx_work_cv.wait(lock);
         }
+        s.gx_worker_asleep = false;
+        if (s.gx_pending == 0 && s.gx_stop) break;
+        const uint32_t slot = s.gx_cons % kGxChunks;
+        const uint32_t len = s.gx_slot_len[slot];
+        uint8_t* ram = s.gx_slot_ram[slot];
+        lock.unlock();
         TapSink& tap = s.tap;
         tap.finish = false;
         tap.has_token = false;
@@ -413,11 +481,11 @@ void gx_worker_loop(Hw::Impl* sp) {
         if (tap.finish) bits |= 2u;
         if (bits != 0) s.pe_async.fetch_or(bits, std::memory_order_release);
         {
-            std::lock_guard<std::mutex> lk(s.gx_mu);
+            lock.lock();
             s.gx_cons += 1;
             s.gx_pending -= 1;
             s.gx_active.store(s.gx_pending, std::memory_order_release);
-            s.gx_done_cv.notify_all();
+            if (s.gx_guest_waits) s.gx_done_cv.notify_all();
         }
     }
 }
@@ -441,7 +509,8 @@ void absorb_pe(Hw::Impl& s) {
     if ((f & 2u) != 0) s.pe_finish_pending = true;
 }
 
-void flush_pending(Hw::Impl& s) {
+// Guest thread only. Report actual blocking time by register class.
+void flush_pending(Hw::Impl& s, bool peek) {
     if (s.gx_cur_len == 0 && s.gx_active.load(std::memory_order_acquire) == 0) {
         absorb_pe(s);
         return;
@@ -449,9 +518,25 @@ void flush_pending(Hw::Impl& s) {
     gx_submit_partial(s);
     if (s.gx_active.load(std::memory_order_acquire) != 0) {
         const uint64_t t0 = profile_ns();
-        std::unique_lock<std::mutex> lk(s.gx_mu);
-        s.gx_done_cv.wait(lk, [&] { return s.gx_pending == 0; });
-        g_guest_perf.flush_wait_ns.fetch_add(profile_ns() - t0, std::memory_order_relaxed);
+        {
+            std::unique_lock<std::mutex> lk(s.gx_mu);
+            s.gx_guest_waits = true;
+            s.gx_done_cv.wait(lk, [&] { return s.gx_pending == 0; });
+            s.gx_guest_waits = false;
+        }
+        const uint64_t now = profile_ns(), dt = now - t0;
+        g_guest_perf.flush_wait_ns.fetch_add(dt, std::memory_order_relaxed);
+        static uint64_t last = t0, waits[2] = {}, ns[2] = {};
+        ++waits[peek];
+        ns[peek] += dt;
+        if (now - last >= 2000000000ULL) {
+            log_printf("gx waits: PE writes %llu (%llu ms), EFB reads %llu (%llu ms) over %llu ms\n",
+                       (unsigned long long)waits[0], (unsigned long long)(ns[0]/1000000),
+                       (unsigned long long)waits[1], (unsigned long long)(ns[1]/1000000),
+                       (unsigned long long)((now-last)/1000000));
+            last = now;
+            waits[0] = waits[1] = ns[0] = ns[1] = 0;
+        }
     }
     absorb_pe(s);
 }
@@ -476,14 +561,14 @@ void fifo_push_fast_impl(uint32_t value, uint32_t size) {
         gx_append(*s, tmp, 4);
         return;
     }
-    uint8_t tmp[4];
+    // Keep 8-bit opcodes and 16-bit indices on constant-size copies too.
     if (size == 2) {
         const uint16_t b = __builtin_bswap16((uint16_t)value);
-        std::memcpy(tmp, &b, 2);
-    } else {
-        tmp[0] = (uint8_t)value;
+        gx_append(*s, reinterpret_cast<const uint8_t*>(&b), 2);
+    } else if (size == 1) {
+        const uint8_t b = (uint8_t)value;
+        gx_append(*s, &b, 1);
     }
-    gx_append(*s, tmp, size);
 }
 
 // A store to the write-gather pipe: big-endian bytes, buffered for the command processor.
@@ -572,14 +657,20 @@ uint32_t Hw::read(uint32_t ea, uint32_t size) {
     count_access(s);
     EfbAccess a;
     if (efb_decode(ea, a)) {
-        flush_pending(s);  // EFB peeks observe GX output
+        flush_pending(s, true);  // EFB peeks observe GX output
         return efb_read(s, ea, a, size);
     }
     if (!contains(ea)) die("read of unmapped address 0x%08x (%u bytes)", ea, size);
     const uint32_t off = offset_of(ea);
     // Only reads that observe GX state wait for the GX worker. Other hardware
     // reads (audio, EXI, SI, VI) return while buffered GX commands decode.
-    if (off == kPeIntsr || off == kPeTokenReg || off == kPiIntsr) flush_pending(s);
+    if (off == kPiIntsr) gx_submit_partial(s);
+    if (off == kPeIntsr || off == kPeTokenReg) {
+        // Read the last completed token/status, never a future completion.
+        // Keep PE acknowledgements and EFB peeks synchronous.
+        gx_submit_partial(s);
+        absorb_pe(s);
+    }
     uint32_t v = 0;
     if (off >= kExiStart && off < kExiEnd) {
         v = s.exi.read(off - kExiStart, size);
@@ -653,10 +744,32 @@ void Hw::write(uint32_t ea, uint32_t value, uint32_t size, uint8_t* ram) {
         pipe_push(s, value, size, ram);
         return;
     }
-    // Only a PE interrupt status write needs the GX worker's token/finish flags
-    // already absorbed. Other register writes do not observe GX state, so they
-    // do not wait for the worker.
-    if (off == kPeIntsr) flush_pending(s);
+    if (off == kPeIntsr) {
+        // Acknowledge only flags already visible to the guest. Do not consume
+        // newer worker events until after the current write-one-to-clear.
+        const uint32_t ack = value & 12u;
+        const bool visible = size == 2 && ack && (s.pe_intsr & ack) == ack &&
+                             ((s.pe_intsr ^ value) & 3u) == 0;
+        if (visible) {
+            gx_submit_partial(s);
+            static bool noted = false;
+            if (!noted) {
+                noted = true;
+                log_printf("gx: asynchronous PE acknowledgement active\n");
+            }
+        } else {
+            flush_pending(s, false);
+        }
+    }
+    if (off == kCpControl && size == 2) {
+        const bool linked = (value & 0x10u) != 0;
+        if (linked != s.gx_linked) {
+            gx_submit_partial(s);
+            s.gx_recording = s.gx_linked && !linked;
+            s.gx_gather_len = 0;  // what a flush leaves behind is padding
+            s.gx_linked = linked;
+        }
+    }
     if (off == kViDcr && size == 2 && (value & 1) != 0) {
         // DCR.FMT: 1 = PAL timing (50 Hz); NTSC, MPAL and EURGB60 all run at 59.94 Hz.
         set_video_mode(((value >> 8) & 3) == 1);
@@ -717,12 +830,49 @@ void Hw::pump_audio(const uint8_t* ram) {
     s.dsp.drain_audio(ram, s.audio ? s.audio : &null_sink);
 }
 
+uint32_t Hw::gx_ticket() {
+    gx_submit_partial(*impl_);
+    return impl_->gx_prod;
+}
+bool Hw::gx_decoded(uint32_t ticket) {
+    std::lock_guard<std::mutex> lk(impl_->gx_mu);
+    return impl_->gx_stop || (int32_t)(impl_->gx_cons - ticket) >= 0;
+}
+
+bool Hw::disc_loading() const {
+    return impl_->di.loading();
+}
+
 void Hw::attach_disc(Disc* disc) {
     impl_->di.attach(disc);
 }
 
 void Hw::insert_card(int slot, MemCard card) {
     impl_->exi.insert_card(slot, std::move(card));
+}
+
+// The guest thread only, with no register access in progress.
+void Hw::reset() {
+    Impl& s = *impl_;
+    flush_pending(s, false);  // the worker is idle from here until the next FIFO store
+    std::fill(s.mem.begin(), s.mem.end(), 0);
+    std::fill(s.locked.begin(), s.locked.end(), 0);
+    s.di.reset();
+    std::destroy_at(&s.dsp);
+    std::construct_at(&s.dsp);
+    std::destroy_at(&s.ai);
+    std::construct_at(&s.ai);
+    const GxStats stats = s.gx.stats;  // counts for the whole session
+    std::destroy_at(&s.gx);
+    std::construct_at(&s.gx);
+    s.gx.stats = stats;
+    for (uint32_t& d : s.vi_di) d = 0;
+    s.vi_next = now_ns();
+    s.gx_linked = s.gx_recording = false;
+    s.gx_gather_len = 0;
+    s.pe_intsr = s.pe_token = 0;
+    s.pe_finish_pending = false;
+    s.pe_async.store(0);
 }
 
 void Hw::set_language(uint8_t code) {
@@ -759,6 +909,12 @@ uint8_t* Hw::locked_ptr() {
 }
 
 }  // namespace fepor::rt
+
+// A run of GX command bytes, already big-endian (native.cpp).
+extern "C" void fepor_fifo_write(const void* src, int size) {
+    if (fepor::rt::Hw::Impl* s = fepor::rt::g_hw_impl)
+        fepor::rt::gx_append(*s, static_cast<const uint8_t*>(src), (uint32_t)size);
+}
 
 extern "C" void fepor_fifo_push(uint32_t value, int size) {
     fepor::rt::fifo_push_fast_impl(value, (uint32_t)size);

@@ -56,10 +56,11 @@ struct NoInitAlloc {
     bool operator!=(const NoInitAlloc&) const noexcept { return false; }
 };
 
-// Decoded RGBA8 texture (row 0 = top). Immutable once shared.
+// Immutable RGBA8 snapshot, or a compact tiled I8 movie plane.
 struct TexSnap {
     uint32_t w = 0, h = 0;
-    std::vector<uint8_t, NoInitAlloc<uint8_t>> rgba;
+    bool tiled_i8 = false;
+    std::vector<uint8_t, NoInitAlloc<uint8_t>> rgba;  // Tiled source bytes when tiled_i8 is set.
     // Unique id (never reused, also across TexSnap objects): the GPU texture
     // cache is keyed by it, so a freed snapshot's address cannot alias a new one.
     uint64_t uid = 0;
@@ -72,6 +73,7 @@ struct TexSnap {
 enum class EventKind : uint8_t { Draw, Copy, Clear, Present, Finish };
 
 struct Event {
+    std::shared_ptr<const MapPacket> map;
     EventKind kind = EventKind::Finish;
 
     // Draw
@@ -86,9 +88,11 @@ struct Event {
 
     // Copy (EFB -> texture). id is also used by later Draw items.
     int64_t copy_id = 0;
+    bool omit_swap = false;  // still execute all rendering and copy commands
     // Copy, Clear and Present rectangle
     uint32_t x = 0, y = 0, w = 0, h = 0;
     uint8_t format = 0;  // Copy: GX copy format
+    uint32_t pe_control = 0;  // V13 Copy: BP 0x43 (EFB pixel format in bits 0-2)
     // Clear
     bool clear_color = false, clear_depth = false;
     uint8_t rgba[4] = {0, 0, 0, 0};
@@ -125,12 +129,18 @@ public:
 
 private:
     mutable std::mutex mu_;
+    size_t queued_presents_ = 0;  // protected by mu_
+    unsigned consecutive_omitted_ = 0;
+    bool sleeping_ = false;  // guarded by mu_, one render consumer
     std::condition_variable cv_;
     std::condition_variable space_cv_;
-    static constexpr size_t kMaxPending = 1024;
+    // V26: 4096 (was 1024). A battle frame is ~1600 draws; while the renderer
+    // waits for a display image (up to one vsync) the GX worker kept filling
+    // a 1024 ring and then blocked, which stalled the game at its draw sync.
+    static constexpr size_t kMaxPending = 4096;
     // Fixed ring of event slots (no per-event block allocation like std::deque).
     std::vector<Event> ring_ = std::vector<Event>(kMaxPending);
-    std::vector<Event> free_;  // recycled events, guarded by mu_
+    std::vector<std::vector<GxVertex>> free_;  // recycled vertex buffers, guarded by mu_
     size_t head_ = 0, count_ = 0;  // guarded by mu_
     std::atomic<bool> stopped_{false};
     std::atomic<uint64_t> enqueued_{0};

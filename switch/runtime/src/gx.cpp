@@ -12,6 +12,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <utility>
 #include <vector>
 
 namespace fepor::rt {
@@ -98,7 +100,7 @@ struct Cp {
 
 enum class Form { None, Direct, Index8, Index16 };
 
-Form form_from_bits(uint32_t b) {
+constexpr Form form_from_bits(uint32_t b) {
     switch (b & 3) {
         case 0: return Form::None;
         case 1: return Form::Direct;
@@ -109,7 +111,7 @@ Form form_from_bits(uint32_t b) {
 
 enum class Comp { U8, I8, U16, I16, F32 };
 
-Comp comp_from_bits(uint32_t b) {
+constexpr Comp comp_from_bits(uint32_t b) {
     switch (b & 7) {
         case 0: return Comp::U8;
         case 1: return Comp::I8;
@@ -119,7 +121,7 @@ Comp comp_from_bits(uint32_t b) {
     }
 }
 
-size_t comp_size(Comp c) {
+constexpr size_t comp_size(Comp c) {
     switch (c) {
         case Comp::U8:
         case Comp::I8: return 1;
@@ -131,7 +133,7 @@ size_t comp_size(Comp c) {
 
 enum class ColorFmt { Rgb565, Rgb888, Rgb888x, Rgba4444, Rgba6666, Rgba8888 };
 
-ColorFmt color_from_bits(uint32_t b) {
+constexpr ColorFmt color_from_bits(uint32_t b) {
     switch (b & 7) {
         case 0: return ColorFmt::Rgb565;
         case 1: return ColorFmt::Rgb888;
@@ -142,7 +144,7 @@ ColorFmt color_from_bits(uint32_t b) {
     }
 }
 
-size_t color_size(ColorFmt f) {
+constexpr size_t color_size(ColorFmt f) {
     switch (f) {
         case ColorFmt::Rgb565:
         case ColorFmt::Rgba4444: return 2;
@@ -171,7 +173,7 @@ struct VertexFormat {
     uint32_t tex_shift[8] = {};
 };
 
-VertexFormat make_vertex_format(const Cp& cp, size_t vat) {
+constexpr VertexFormat make_vertex_format(const Cp& cp, size_t vat) {
     VertexFormat f;
     const uint32_t lo = cp.vcd_lo, hi = cp.vcd_hi;
     const uint32_t a = cp.vat_a[vat & 7], b = cp.vat_b[vat & 7], c = cp.vat_c[vat & 7];
@@ -194,7 +196,7 @@ VertexFormat make_vertex_format(const Cp& cp, size_t vat) {
     f.tex_st[0] = ((a >> 21) & 1) != 0;
     f.tex_fmt[0] = comp_from_bits(a >> 22);
     f.tex_shift[0] = (a >> 25) & 31;
-    static constexpr int kBFields[3][3] = {{0, 1, 4}, {9, 10, 13}, {18, 19, 22}};
+    constexpr int kBFields[3][3] = {{0, 1, 4}, {9, 10, 13}, {18, 19, 22}};
     for (int i = 0; i < 3; i++) {
         f.tex_st[1 + i] = ((b >> kBFields[i][0]) & 1) != 0;
         f.tex_fmt[1 + i] = comp_from_bits(b >> kBFields[i][1]);
@@ -203,7 +205,7 @@ VertexFormat make_vertex_format(const Cp& cp, size_t vat) {
     f.tex_st[4] = ((b >> 27) & 1) != 0;
     f.tex_fmt[4] = comp_from_bits(b >> 28);
     f.tex_shift[4] = c & 31;
-    static constexpr int kCFields[3][3] = {{5, 6, 9}, {14, 15, 18}, {23, 24, 27}};
+    constexpr int kCFields[3][3] = {{5, 6, 9}, {14, 15, 18}, {23, 24, 27}};
     for (int i = 0; i < 3; i++) {
         f.tex_st[5 + i] = ((c >> kCFields[i][0]) & 1) != 0;
         f.tex_fmt[5 + i] = comp_from_bits(c >> kCFields[i][1]);
@@ -212,7 +214,7 @@ VertexFormat make_vertex_format(const Cp& cp, size_t vat) {
     return f;
 }
 
-size_t index_size(Form f) {
+constexpr size_t index_size(Form f) {
     return f == Form::Index8 ? 1 : f == Form::Index16 ? 2 : 0;
 }
 
@@ -240,6 +242,8 @@ struct Xf {
     uint32_t mat_version = 1;  // bumps on matrix memory writes; keys the matrix caches
 
     void write(size_t addr, uint32_t value) {
+        // Do not invalidate cached setup for a redundant register upload.
+        if (addr >= 0x1000 && addr < 0x1060 && regs[addr-0x1000] == value) return;
         if (addr < 0x500) mat_version++;
         // Vertex decode setup only reads XF control registers (0x1000+), projection
         // regs there, and light data at 0x600..0x6FF. Matrix writes (the common
@@ -354,7 +358,44 @@ struct Bp {
         tlut = regs[tl + n];
     }
 
+    // Fog registers: A 0xEE and C 0xF1 are 1.8.11 floats, B 0xEF is a 24-bit
+    // magnitude with its shift in 0xF0, 0xF2 the colour, 0xE8-0xED the range
+    // correction: ten 4.8 factors, one per 32 columns away from the centre.
+    void fog_state(GxFog& f) const {
+        f = GxFog{};
+        const uint32_t ra = regs[0xEE], rc = regs[0xF1], curve = (rc >> 21) & 7;
+        if (curve == 0) return;
+        const bool ortho = ((rc >> 20) & 1) != 0;
+        auto small_float = [](uint32_t v) {
+            return bits_float(((v >> 19) & 1) << 31 | ((v >> 11) & 0xFF) << 23 | (v & 0x7FF) << 12);
+        };
+        float a = small_float(ra), c = small_float(rc);
+        if (((ra >> 11) & 0xFF) == 0xFF || ((rc >> 11) & 0xFF) == 0xFF) {
+            // Degenerate range (start == end): everything or nothing is fogged.
+            a = 0.0f;
+            c = ((ra | rc) >> 19) & 1 ? 1e9f : -1e9f;
+        }
+        const float unit = 16777215.0f / (float)(1u << (regs[0xF0] & 31));
+        f.a[0] = ortho ? a : a * 16777216.0f / unit;
+        f.a[1] = (float)regs[0xEF] / unit;
+        f.a[2] = c;
+        f.a[3] = (float)curve;
+        f.b[0] = (float)((regs[0xF2] >> 16) & 0xFF) / 255.0f;
+        f.b[1] = (float)((regs[0xF2] >> 8) & 0xFF) / 255.0f;
+        f.b[2] = (float)(regs[0xF2] & 0xFF) / 255.0f;
+        if ((regs[0xE8] >> 10) & 1) {
+            // The factors are sqrt(1 + (k * distance)^2); the outermost gives k.
+            uint32_t edge = 256;
+            for (int i = 0xE9; i <= 0xED; i++) edge = std::max({edge, regs[i] & 0xFFF, (regs[i] >> 12) & 0xFFF});
+            const float e = (float)edge / 256.0f;
+            f.b[3] = (e * e - 1.0f) / (320.0f * 320.0f);
+            f.c[0] = (float)(int32_t)(regs[0xE8] & 0x3FF) - 342.0f;
+        }
+        f.c[3] = ortho ? 1.0f : 0.0f;
+    }
+
     void render_state(const Xf& xf, GxRenderState& s) const {
+        fog_state(s.fog);
         s.used_tex = 0;
         s.nuv = 0;
         const uint32_t gen = regs[kGenMode];
@@ -370,6 +411,7 @@ struct Bp {
         s.constant_alpha = regs[kConstantAlpha];
         s.color_update = ((regs[kBlendMode] >> 3) & 1) != 0;
         s.alpha_update = ((regs[kBlendMode] >> 4) & 1) != 0;
+        s.pe_control = regs[0x43];
         xf.viewport(s.viewport);
         s.perspective = xf.reg(0x1026) == 0;
         // scissor: top-left and bottom-right are inclusive and carry a +342 bias; the offset is in units of 2
@@ -377,13 +419,28 @@ struct Bp {
         const uint32_t off = regs[kScissorOffset];
         const int32_t ox = (int32_t)(off & 0x1FF) * 2 - 342;
         const int32_t oy = (int32_t)((off >> 10) & 0x1FF) * 2 - 342;
-        const int32_t x0 = (int32_t)((tl >> 12) & 0x7FF) - 342 - ox;
+        int32_t x0 = (int32_t)((tl >> 12) & 0x7FF) - 342 - ox;
         const int32_t y0 = (int32_t)(tl & 0x7FF) - 342 - oy;
         const int32_t x1 = (int32_t)((br >> 12) & 0x7FF) - 342 - ox;
         const int32_t y1 = (int32_t)(br & 0x7FF) - 342 - oy;
+        // V37: the 16:9 patch narrows the 2D picture (0..640 becomes 76..556) but the
+        // game still sets its clip rectangles in 640 units, so they cut at the wrong
+        // columns: the unit screen's portrait box let the hair and shoulder through.
+        // Place them like the picture.
+        const float px = xf.regf(0x1020), pc = xf.regf(0x1021);
+        s.wide2d = !s.perspective && std::abs(px * (2560.0f / 3.0f) - 2.0f) < 0.01f && std::abs(pc * (2560.0f / 3.0f) + 1952.0f / 3.0f) < 1.0f;
+        int32_t w = std::max(0, x1 - x0 + 1);
+        if (s.wide2d && w > 0 && (x0 > 0 || x0 + w < 608)) {
+            auto column = [&](int32_t x) {
+                return (int32_t)std::lround(s.viewport[0] + (0.5f + 0.5f * (px * (float)x + pc)) * s.viewport[2]);
+            };
+            const int32_t l = x0 > 0 ? column(x0) : x0, r = x0 + w < 608 ? column(x0 + w) : x0 + w;
+            x0 = l;
+            w = std::max(0, r - l);
+        }
         s.scissor[0] = x0;
         s.scissor[1] = y0;
-        s.scissor[2] = std::max(0, x1 - x0 + 1);
+        s.scissor[2] = w;
         s.scissor[3] = std::max(0, y1 - y0 + 1);
         // swap tables: KSEL registers 0..7 hold table n/2 entries (even: r,g; odd: b,a)
         for (int t = 0; t < 4; t++) {
@@ -437,6 +494,11 @@ struct Bp {
                 // GX min filter is bits 5-7 with its linear bit in bit 7 (hardware
                 // values: 0 near, 4 linear, 1/5 mip near, 2/6 mip linear).
                 t.min_linear = (uint8_t)((mode0 >> 7) & 1);
+                {
+                    const uint32_t mm = (mode0 >> 5) & 3;  // 3 is reserved: no mips
+                    t.mip_mode = (uint8_t)(mm == 3 ? 0 : mm);
+                    t.max_lod = (uint8_t)((mode1 >> 8) & 0xFF);
+                }
                 t.tlut_offset = tlut & 0x3FF;
                 t.tlut_format = (uint8_t)((tlut >> 10) & 3);
                 // Hardware scales S/T by (SU_TS+1) texels. The renderer samples
@@ -599,7 +661,74 @@ struct Chan {
     float lights_pos[8][3] = {};
     float lights_col[8][3] = {};
     size_t n_lights = 0;
+    // Set when a light needs the falloff or specular terms below; the common
+    // constant falloff is folded into lights_col instead.
+    bool attenuated = false, specular = false;
+    float lights_dir[8][3] = {};
+    float lights_cos[8][3] = {}, lights_dist[8][3] = {};  // a0 + a1*x + a2*x^2
 };
+
+// V37: a plain full-screen layer (the darkening behind the difficulty window, fades)
+// covers x 0..608 or 0..640 of the 2D picture, which 16:9 narrows. Reach the edges.
+void widen_layer(GxDrawCall& d) {
+    if (d.vertices.size() != 4 || !d.vertices[0].pos[3]) return;
+    const float* vp = d.state.viewport;
+    float x[4], y[4];
+    for (int i = 0; i < 4; i++) {
+        const float* p = d.vertices[i].pos;
+        x[i] = vp[0] + (0.5f + 0.5f * p[0] / p[3]) * vp[2];
+        y[i] = vp[1] + (0.5f - 0.5f * p[1] / p[3]) * vp[3];
+    }
+    const auto [l, r] = std::minmax({x[0], x[1], x[2], x[3]});
+    const auto [t, b] = std::minmax({y[0], y[1], y[2], y[3]});
+    if (std::abs(l - 76.0f) > 1.0f || (std::abs(r - 532.0f) > 1.0f && std::abs(r - 556.0f) > 1.0f) || t > 1.0f || b < 447.0f)
+        return;
+    const float mid = 0.5f * (l + r), left = l, right = r;
+    for (int i = 0; i < 4; i++)
+        if (x[i] != left && x[i] != right) return;
+    for (int i = 0; i < 4; i++) {
+        float* p = d.vertices[i].pos;
+        p[0] = (x[i] < mid ? -1.0f : 1.0f) * p[3];
+    }
+}
+
+// The hardware normalises the transformed normal before lighting, so scaled
+// models (battle ground, cliffs) are lit like unscaled ones. V37: this step was
+// missing and left them 1.5 times too dark.
+inline void unit_normal(float n[3]) {
+    const float inv = 1.0f / std::max(std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), 1e-6f);
+    for (int k = 0; k < 3; k++) n[k] *= inv;
+}
+
+// GX light sum with falloff: spot (x = angle to the light direction, distance in
+// the divisor) or specular (x = normal against the half angle in lights_dir).
+// map.vert has the same code for the GPU path.
+void add_attenuated_lights(const Chan& ch, const float view[3], const float n_view[3], float lit[3]) {
+    auto dot = [](const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    auto unit = [&](float v[3]) {
+        const float inv = 1.0f / std::max(std::sqrt(dot(v, v)), 1e-6f);
+        for (int k = 0; k < 3; k++) v[k] *= inv;
+    };
+    float n[3] = {n_view[0], n_view[1], n_view[2]};
+    unit(n);
+    for (size_t li = 0; li < ch.n_lights; li++) {
+        const float *ca = ch.lights_cos[li], *da = ch.lights_dist[li];
+        float l[3], x, y;
+        for (int k = 0; k < 3; k++) l[k] = ch.lights_pos[li][k] - (ch.specular ? 0.0f : view[k]);
+        if (ch.specular) {
+            unit(l);
+            x = y = dot(n, l) >= 0.0f ? std::max(0.0f, dot(n, ch.lights_dir[li])) : 0.0f;
+        } else {
+            y = std::sqrt(dot(l, l));
+            unit(l);
+            x = std::max(0.0f, dot(l, ch.lights_dir[li]));
+        }
+        const float den = da[0] + da[1] * y + da[2] * y * y;
+        float m = den != 0.0f ? std::max(0.0f, ca[0] + ca[1] * x + ca[2] * x * x) / den : 0.0f;
+        if (ch.diffuse_func != 0) m *= std::max(0.0f, dot(n, l));
+        for (int k = 0; k < 3; k++) lit[k] += ch.lights_col[li][k] * m;
+    }
+}
 
 struct TexGen {
     bool stq = false;
@@ -643,13 +772,42 @@ void update_decode_setup(const Xf& xf, DecodeSetup& ds) {
     for (int c = 0; c < 2; c++) {
         Chan& ch = ds.chans[c];
         ch.n_lights = 0;
+        ch.attenuated = false;
         const uint32_t ctrl = xf.reg(0x100E + (size_t)c);
         const uint32_t mask = ((ctrl >> 2) & 15) | (((ctrl >> 11) & 15) << 4);
+        const uint32_t falloff = (ctrl >> 9) & 3;  // 0, 2 none, 1 specular, 3 spot
+        ch.diffuse_func = (ctrl >> 7) & 3;
+        ch.specular = falloff == 1;
         for (int l = 0; l < 8; l++) {
             if (((mask >> l) & 1) == 0) continue;
             const size_t lb = 0x600 + (size_t)l * 16;
             float lc[4];
             packed_rgba(xf.mem[lb + 3], lc);
+            // A black light adds nothing (battle scenery has four of them).
+            if (lc[0] == 0.0f && lc[1] == 0.0f && lc[2] == 0.0f) continue;
+            if (falloff & 1) {
+                float ca[3], da[3];
+                for (int k = 0; k < 3; k++) {
+                    ca[k] = xf.f(lb + 4 + (size_t)k);
+                    da[k] = xf.f(lb + 7 + (size_t)k);
+                }
+                if (ch.specular && ch.diffuse_func != 0) {
+                    const float len = std::sqrt(da[0] * da[0] + da[1] * da[1] + da[2] * da[2]);
+                    if (len > 0.0f) for (float& v : da) v /= len;
+                }
+                if (falloff == 3 && ca[1] == 0.0f && ca[2] == 0.0f && da[1] == 0.0f && da[2] == 0.0f) {
+                    const float m = da[0] != 0.0f ? std::max(0.0f, ca[0]) / da[0] : 0.0f;
+                    for (int k = 0; k < 3; k++) lc[k] *= m;
+                    ca[0] = da[0] = 1.0f;
+                } else {
+                    ch.attenuated = true;
+                }
+                for (int k = 0; k < 3; k++) {
+                    ch.lights_dir[ch.n_lights][k] = xf.f(lb + 13 + (size_t)k);
+                    ch.lights_cos[ch.n_lights][k] = ca[k];
+                    ch.lights_dist[ch.n_lights][k] = da[k];
+                }
+            }
             ch.lights_pos[ch.n_lights][0] = xf.f(lb + 10);
             ch.lights_pos[ch.n_lights][1] = xf.f(lb + 11);
             ch.lights_pos[ch.n_lights][2] = xf.f(lb + 12);
@@ -662,7 +820,6 @@ void update_decode_setup(const Xf& xf, DecodeSetup& ds) {
         ch.vertex_alpha = (xf.reg(0x1010 + (size_t)c) & 1) != 0;
         ch.vertex_ambient = ((ctrl >> 6) & 1) != 0;
         ch.lit = ((ctrl >> 1) & 1) != 0;
-        ch.diffuse_func = (ctrl >> 7) & 3;
         packed_rgba(xf.reg(0x100C + (size_t)c), ch.mat);
         packed_rgba(xf.reg(0x100A + (size_t)c), ch.amb);
     }
@@ -727,7 +884,7 @@ struct DecodeLayout {
     size_t col_need[2] = {}, tex_need[8] = {};
 };
 
-DecodeLayout make_layout(const VertexFormat& f) {
+constexpr DecodeLayout make_layout(const VertexFormat& f) {
     DecodeLayout L;
     size_t off = 0;
     L.off_pos_mtx = off;
@@ -806,7 +963,7 @@ DrawPlan make_draw_plan(const VertexFormat& f, const Cp& cp, const DecodeSetup& 
         if (g.row >= 5 && g.row <= 12) plan.tc_need |= 1u << (g.row - 5);
     }
     for (size_t c = 0; c < ds.num_chan; c++) {
-        if (ds.chans[c].lit && ds.chans[c].diffuse_func != 0) {
+        if (ds.chans[c].lit && (ds.chans[c].diffuse_func != 0 || ds.chans[c].attenuated)) {
             plan.need_normal = true;
             plan.light_vec = true;
         }
@@ -858,7 +1015,7 @@ void decode_vertices_i16_fast(const VertexFormat& f, const DecodeLayout& L, cons
                               const uint8_t* __restrict data, size_t count, size_t size,
                               const float (*pm)[4], bool pm_ident, const float (*nm)[3], bool nm_ident,
                               const float (*tgm[5])[4], const bool tgi[5], size_t ntex, const float c1[4],
-                              std::vector<GxVertex>& __restrict out) {
+                              std::vector<GxVertex>& __restrict out, uint64_t repeats = 0) {
     const float (&proj)[4][4] = ds.proj;
     const float zr = ds.zr, zf = ds.zf;
     const Chan& ch = ds.chans[0];
@@ -890,7 +1047,11 @@ void decode_vertices_i16_fast(const VertexFormat& f, const DecodeLayout& L, cons
     const float (*const tm4)[4] = tgm[4];
     const bool ti0 = tgi[0], ti1 = tgi[1], ti2 = tgi[2], ti3 = tgi[3], ti4 = tgi[4];
 
-    for (size_t v = 0; v < count; v++) {
+    for (size_t v = 0; v < count; ++v, repeats >>= 1) {
+        if (repeats & 1) {
+            std::memcpy(&out[v], &out[v-1], sizeof(GxVertex));
+            continue;
+        }
         const uint8_t* vb = data + v * size;
         float p[3];
         {
@@ -973,13 +1134,15 @@ void decode_vertices_i16_fast(const VertexFormat& f, const DecodeLayout& L, cons
             for (int r = 0; r < 3; r++)
                 n_view[r] = nm[r][0] * nrm[0] + nm[r][1] * nrm[1] + nm[r][2] * nrm[2];
         }
+        unit_normal(n_view);
         float lit[3] = {amb[0], amb[1], amb[2]};
         for (size_t li = 0; li < nl; li++) {
             float ldir[3];
             for (int k = 0; k < 3; k++) ldir[k] = lpos[li][k] - view[k];
             const float len = std::max(
                 std::sqrt(ldir[0] * ldir[0] + ldir[1] * ldir[1] + ldir[2] * ldir[2]), 1e-6f);
-            for (int k = 0; k < 3; k++) ldir[k] /= len;
+            const float inv_len = 1.0f / len;
+            for (int k = 0; k < 3; k++) ldir[k] *= inv_len;
             const float ndotl = std::max(
                 0.0f, n_view[0] * ldir[0] + n_view[1] * ldir[1] + n_view[2] * ldir[2]);
             for (int k = 0; k < 3; k++) lit[k] += lcol[li][k] * ndotl;
@@ -1060,7 +1223,7 @@ void decode_vertices_i16_skin_fast(const VertexFormat& f, const DecodeLayout& L,
                                    float nrm_scale, float t0_scale, const uint8_t* __restrict ram,
                                    const uint8_t* __restrict data, size_t count, size_t size,
                                    const float (*tgm[2])[4], const bool tgi[2], size_t nuv,
-                                   const float c1[4], std::vector<GxVertex>& __restrict out) {
+                                   const float c1[4], std::vector<GxVertex>& __restrict out, uint64_t repeats = 0) {
     const float (&proj)[4][4] = ds.proj;
     const float zr = ds.zr, zf = ds.zf;
     const Chan& ch = ds.chans[0];
@@ -1088,7 +1251,11 @@ void decode_vertices_i16_skin_fast(const VertexFormat& f, const DecodeLayout& L,
     const float (*const tm1)[4] = tgm[1];
     const bool ti0 = tgi[0], ti1 = tgi[1];
 
-    for (size_t v = 0; v < count; v++) {
+    for (size_t v = 0; v < count; ++v, repeats >>= 1) {
+        if (repeats & 1) {
+            std::memcpy(&out[v], &out[v-1], sizeof(GxVertex));
+            continue;
+        }
         const uint8_t* vb = data + v * size;
         float p[3];
         {
@@ -1177,13 +1344,15 @@ void decode_vertices_i16_skin_fast(const VertexFormat& f, const DecodeLayout& L,
             for (int r = 0; r < 3; r++)
                 n_view[r] = nm[r][0] * nrm[0] + nm[r][1] * nrm[1] + nm[r][2] * nrm[2];
         }
+        unit_normal(n_view);
         float lit[3] = {amb[0], amb[1], amb[2]};
         for (size_t li = 0; li < nl; li++) {
             float ldir[3];
             for (int k = 0; k < 3; k++) ldir[k] = lpos[li][k] - view[k];
             const float len = std::max(
                 std::sqrt(ldir[0] * ldir[0] + ldir[1] * ldir[1] + ldir[2] * ldir[2]), 1e-6f);
-            for (int k = 0; k < 3; k++) ldir[k] /= len;
+            const float inv_len = 1.0f / len;
+            for (int k = 0; k < 3; k++) ldir[k] *= inv_len;
             const float ndotl = std::max(
                 0.0f, n_view[0] * ldir[0] + n_view[1] * ldir[1] + n_view[2] * ldir[2]);
             for (int k = 0; k < 3; k++) lit[k] += lcol[li][k] * ndotl;
@@ -1226,14 +1395,46 @@ void decode_vertices_i16_skin_fast(const VertexFormat& f, const DecodeLayout& L,
     }
 }
 
+// Exact VCD/VAT signatures measured in GFEE01. Share the reference layout
+// builder and all XF, lighting, array bounds and matrix logic with the fallback.
+struct MapFormat {
+    uint32_t lo, hi, a, uv;
+    constexpr VertexFormat format() const {
+        Cp regs{};
+        regs.vcd_lo=lo; regs.vcd_hi=hi;
+        regs.vat_a[0]=a;
+        regs.vat_b[0]=0xc82412e7;
+        regs.vat_c[0]=0x04824120;
+        return make_vertex_format(regs, 0);
+    }
+};
+constexpr MapFormat mapFormats[] = {
+    {}, {0x7e00,15,0x5cf76467,5}, {0x7e01,3,0x5cf76457,1},
+    {0x7e00,3,0x5cf764c7,2}, {0x1e00,3,0x5af76c87,1},
+    {0x1e00,3,0x5cf76c87,1}, {0x7e00,3,0x5cf76457,1},
+    {0x1e01,3,0x5cf76497,1}, {0x1e01,3,0x5cf764a7,1},
+    {0x1e00,3,0x5cf76c87,0}, {0x7e00,3,0x5cf764c7,3},
+    {0x1e00,3,0x5af76c87,0}, {0x1e01,3,0x5af764a7,1},
+    {0x7e01,3,0x5cf764b7,3}, {0x7e01,3,0x5cf764a7,2},
+    {0x1e01,3,0x5cf764c7,2}, {0x7e00,3,0x5cf764c7,1}
+};
+
 // Decode one draw's vertices into GxVertex (view-space colours, clip-space
 // positions, texture coordinates): the same results as the reference decoder,
 // with the per-vertex byte layout and per-draw choices computed once up front.
-void decode_vertices(const VertexFormat& __restrict f, const DecodeLayout& __restrict L,
+template<unsigned Mode = 0>
+void decode_vertices(unsigned& path, const VertexFormat& __restrict dynamic_f, const DecodeLayout& __restrict dynamic_L,
                      const DrawPlan& __restrict plan, const Cp& __restrict cp, const Xf& __restrict xf,
                      DecodeSetup& __restrict ds, const uint8_t* __restrict ram, const uint8_t* __restrict data,
-                     size_t data_len, size_t count, size_t size, uint32_t nuv,
-                     std::vector<GxVertex>& __restrict out) {
+                     size_t data_len, size_t count, size_t stride, uint32_t uv_count,
+                     std::vector<GxVertex>& __restrict out, uint64_t repeats = 0) {
+    static constexpr auto fixed_f = mapFormats[Mode].format();
+    static constexpr auto fixed_L = make_layout(fixed_f);
+    const auto& f = Mode ? fixed_f : dynamic_f;
+    const auto& L = Mode ? fixed_L : dynamic_L;
+    const size_t size = Mode ? fixed_L.size : stride;
+    uint32_t nuv = Mode ? mapFormats[Mode].uv : uv_count;
+    if constexpr (Mode) path = 2 + Mode;
     if (count == 0) {
         out.clear();
         return;
@@ -1405,7 +1606,7 @@ void decode_vertices(const VertexFormat& __restrict f, const DecodeLayout& __res
     bool chan_lit_static_ok[2] = {false, false};
     for (int c = 0; c < 2; c++) {
         const Chan& ch = lchan[c];
-        if (!ch.lit || ch.diffuse_func != 0 || ch.vertex_ambient) continue;
+        if (!ch.lit || ch.diffuse_func != 0 || ch.attenuated || ch.vertex_ambient) continue;
         for (int k = 0; k < 3; k++) {
             float acc = ch.amb[k];
             for (size_t li = 0; li < ch.n_lights; li++) acc += ch.lights_col[li][k];
@@ -1415,7 +1616,7 @@ void decode_vertices(const VertexFormat& __restrict f, const DecodeLayout& __res
     }
 
     const bool chan_ok = num_chan >= 1 && !chan_const_out[0] && chan_const_out[1] && lchan[0].lit &&
-                         lchan[0].diffuse_func != 0 && !lchan[0].vertex_colour &&
+                         lchan[0].diffuse_func != 0 && !lchan[0].attenuated && !lchan[0].vertex_colour &&
                          !lchan[0].vertex_alpha && !lchan[0].vertex_ambient;
     const bool no_vcol = f.color[0] == Form::None && f.color[1] == Form::None;
     const bool posi16 = f.pos_xyz && f.pos == Form::Index16 && f.pos_fmt == Comp::I16 && pos_comps == 3 &&
@@ -1436,9 +1637,10 @@ void decode_vertices(const VertexFormat& __restrict f, const DecodeLayout& __res
     if (fast_i16) {
         const float (*tgm[5])[4] = {tg_fixed[0], tg_fixed[1], tg_fixed[2], tg_fixed[3], tg_fixed[4]};
         const bool tgi[5] = {tg_ident[0], tg_ident[1], tg_ident[2], tg_ident[3], tg_ident[4]};
+        path = 1;
         decode_vertices_i16_fast(f, L, ds, cp, pos_scale, nrm_shift, nrm_scale, tex_scale[0], tex_scale[1], ram,
                                  data, count, size, pm_fixed, pm_fixed_ident, nm_fixed, nm_fixed_ident, tgm, tgi,
-                                 nuv, chan_const[1], out);
+                                 nuv, chan_const[1], out, repeats);
         return;
     }
     if (posi16 && f.pos_mtx_idx && (nuv == 1 || nuv == 2) && num_tex == nuv && chan_ok &&
@@ -1448,11 +1650,16 @@ void decode_vertices(const VertexFormat& __restrict f, const DecodeLayout& __res
         (nuv == 1 || (tg[1].row == 0 && tg[1].ty == 0 && tg[1].abc1 && tg[1].stq && !tg[1].mtx_idx))) {
         const float (*tgm[2])[4] = {tg_fixed[0], tg_fixed[1]};
         const bool tgi[2] = {tg_ident[0], tg_ident[1]};
+        path = 2;
         decode_vertices_i16_skin_fast(f, L, ds, xf, cp, pos_scale, nrm_shift, nrm_scale, tex_scale[0], ram, data,
-                                      count, size, tgm, tgi, nuv, chan_const[1], out);
+                                      count, size, tgm, tgi, nuv, chan_const[1], out, repeats);
         return;
     }
-    for (size_t v = 0; v < count; v++) {
+    for (size_t v = 0; v < count; ++v, repeats >>= 1) {
+        if (repeats & 1) {
+            std::memcpy(&out[v], &out[v-1], sizeof(GxVertex));
+            continue;
+        }
         const uint8_t* vb = data + v * size;
         const size_t pos_mtx = pos_var ? (size_t)(vb[L.off_pos_mtx] & 0x3F) : fixed_pm;
 
@@ -1572,6 +1779,7 @@ void decode_vertices(const VertexFormat& __restrict f, const DecodeLayout& __res
                 for (int r = 0; r < 3; r++)
                     n_view[r] = nm[r][0] * nrm[0] + nm[r][1] * nrm[1] + nm[r][2] * nrm[2];
             }
+            unit_normal(n_view);
         }
         GxVertex& vert = out[v];
         vert.pos[0] = clip[0];
@@ -1625,7 +1833,9 @@ void decode_vertices(const VertexFormat& __restrict f, const DecodeLayout& __res
                         lit[1] = ch.amb[1];
                         lit[2] = ch.amb[2];
                     }
-                    if (ch.diffuse_func == 0) {
+                    if (ch.attenuated) {
+                        add_attenuated_lights(ch, view, n_view, lit);
+                    } else if (ch.diffuse_func == 0) {
                         for (size_t li = 0; li < ch.n_lights; li++)
                             for (int k = 0; k < 3; k++) lit[k] += ch.lights_col[li][k];
                     } else {
@@ -1634,7 +1844,8 @@ void decode_vertices(const VertexFormat& __restrict f, const DecodeLayout& __res
                             for (int k = 0; k < 3; k++) ldir[k] = ch.lights_pos[li][k] - view[k];
                             const float len = std::max(
                                 std::sqrt(ldir[0] * ldir[0] + ldir[1] * ldir[1] + ldir[2] * ldir[2]), 1e-6f);
-                            for (int k = 0; k < 3; k++) ldir[k] /= len;
+                            const float inv_len = 1.0f / len;
+                            for (int k = 0; k < 3; k++) ldir[k] *= inv_len;
                             const float ndotl = std::max(
                                 0.0f, n_view[0] * ldir[0] + n_view[1] * ldir[1] + n_view[2] * ldir[2]);
                             for (int k = 0; k < 3; k++) lit[k] += ch.lights_col[li][k] * ndotl;
@@ -1729,6 +1940,167 @@ struct Gx::Impl {
     std::vector<uint8_t> buf;
     std::vector<GxVertex> verts;  // reused vertex buffer (keeps its capacity)
     GxDrawCall draw;              // reused draw call (state + vertex buffer)
+    // Worker-owned packet ring. An in-flight event keeps its own reference.
+    std::shared_ptr<MapPacket> packetPool[8192];  // V26: > 2x the 4096-event queue (was 2048)
+    unsigned nextPacket = 0;
+    // V40: the queue usually holds a few dozen draws, but walking all 8192 slots (24 MB)
+    // made every packet a write to cold memory. Start over as soon as the first slots are
+    // free again; probe other groups only when the renderer is far behind.
+    static constexpr unsigned kHotPackets = 256;
+    std::shared_ptr<MapPacket>* free_packet() {
+        auto idle = [&](unsigned i) { return !packetPool[i] || packetPool[i].use_count() == 1; };
+        if (nextPacket >= kHotPackets && idle(0) && idle(kHotPackets / 2)) nextPacket = 0;
+        for (unsigned i = 0; i < 8192 / kHotPackets; ++i, nextPacket += kHotPackets) {
+            auto& slot = packetPool[nextPacket & 8191];
+            if (!idle(nextPacket & 8191)) continue;
+            std::atomic_thread_fence(std::memory_order_acquire);  // the renderer's last reads are done
+            if (!slot) slot = std::make_shared<MapPacket>();
+            nextPacket = (nextPacket + 1) & 8191;
+            return &slot;
+        }
+        return nullptr;
+    }
+
+    template<unsigned Mode>
+    bool mapDraw(const VertexFormat& real, const DrawPlan& plan, const uint8_t* ram,
+                 const uint8_t* indices, size_t count, uint64_t repeats = 0) {
+        constexpr auto fmt = mapFormats[Mode].format();
+        constexpr auto l = make_layout(fmt);
+        constexpr unsigned gens = mapFormats[Mode].uv;
+        constexpr bool wide = fmt.normal_fmt == Comp::I16;
+        constexpr bool noColor = fmt.color[0] == Form::None;
+        constexpr bool indexed = fmt.pos_mtx_idx;
+        static_assert(l.size==(wide?6:noColor?7:Mode==1?10:indexed?9:8) &&
+                      l.pos_need==6 && l.nrm_need==(wide?6:3) && l.tex_need[0]==4 &&
+                      (noColor || l.col_need[0]==4) && (!indexed || (gens>=1 && gens<=3)) &&
+                      (!wide || (!indexed && noColor)) &&
+                      (Mode!=1 || l.tex_need[1]==4));
+        if (!count || count > MapPacket::limit || !ram || !dec.perspective ||
+            dec.num_tex < gens || (Mode==1 && (dec.num_tex!=5 || draw.state.num_tev_stages<2)))
+            return false;
+        if (dec.num_chan > 1 && !plan.ch_const[1]) return false;
+        for (unsigned i=0; i<gens; ++i)
+            if (plan.tg[i].mtx_idx || plan.tg[i].row > 6) return false;
+        if (dec.chans[0].attenuated && dec.chans[0].n_lights > 2) return false;
+        auto* const free = free_packet();
+        if (!free) return false;
+        const auto& slot = *free;
+        auto& p = *slot;
+        p.count = (uint32_t)count;
+        // For indexed transforms, tex[1..4] can hold two extra pairs of
+        // position and normal matrices. Byte 9 selects the pair per vertex.
+        unsigned ids[3] = {unsigned(cp.mat_idx_a & 63),0,0};
+        unsigned used = indexed ? 0 : 1;
+        // V26: local copies; the byte stores into the packet may alias cp, so
+        // the compiler otherwise reloads them for every attribute of every vertex.
+        uint32_t abase[6], astride[6];
+        for (unsigned k = 0; k < 6; ++k) { abase[k] = cp.array_base[k]; astride[k] = cp.array_stride[k]; }
+        // V40: the attributes lie scattered in main memory. Ask for those of a later vertex
+        // now, so that several fetches overlap instead of waiting for each in turn.
+        constexpr size_t ahead = 6;
+        auto fetch = [&](const uint8_t* at) {
+            if constexpr (indexed) ++at;
+            auto one = [&](unsigned array, unsigned off) {
+                __builtin_prefetch(ram + ((abase[array] + uint64_t(load_be16(at+off))*astride[array]) & 0x01FFFFFFu));
+            };
+            one(0,0); one(1,2);
+            if constexpr (noColor) { if constexpr (gens!=0) one(4,4); }
+            else { one(2,4); one(4,6); if constexpr (Mode==1) one(5,8); }
+        };
+        for (size_t i=0; i<ahead && i<count; ++i) fetch(indices+i*l.size);
+        for (size_t i=0; i<count; ++i, indices+=l.size, repeats >>= 1) {
+            if (i+ahead<count && !((repeats>>ahead)&1)) fetch(indices+ahead*l.size);
+            auto* v = p.bytes[i];
+            if (repeats & 1) {
+                std::memcpy(v, p.bytes[i-1], sizeof p.bytes[i]);
+                continue;
+            }
+            unsigned id=0;
+            if constexpr (indexed) {
+                unsigned mi=indices[0]&63;
+                while (id<used && ids[id]!=mi) ++id;
+                // Two or three texgens occupy the first extra matrix pair.
+                if (id==(gens==1 ? 3u : 2u)) return false;
+                if (id==used) ids[used++]=mi;
+            }
+            const auto* attrs=indices+(indexed ? 1 : 0);
+            auto copy = [&](unsigned array, unsigned off, unsigned dest, unsigned len) {
+                const uint64_t addr = abase[array] +
+                    uint64_t(load_be16(attrs+off))*astride[array];
+                if (addr+len > kRamLimit) return false;
+                std::memcpy(v+dest,ram+addr,len);
+                return true;
+            };
+            if (!copy(0,0,0,6) || !copy(1,2,6,l.nrm_need)) return false;
+            if constexpr (noColor) {
+                // Position index, normal index, UV index. No vertex color.
+                if constexpr (gens==0) std::memset(v+16,0,4);
+                else if (!copy(4,4,16,4)) return false;
+                std::memset(v+12,0,4);
+            } else if (!copy(2,4,12,4) || !copy(4,6,16,4) ||
+                       (Mode==1 && !copy(5,8,20,4))) return false;
+            if constexpr (Mode!=1) std::memset(v+20,0,4);
+            // A signed 16-bit normal occupies all bytes 6..11. Only
+            // indexed 8-bit normals need the palette selector in byte 9.
+            if constexpr (!wide) {
+                v[9]=uint8_t(gens>1 && id ? 2 : id); v[10]=v[11]=0;
+            }
+        }
+        auto& u = p.u;
+        for (unsigned j=0;j<used;++j) {
+            const unsigned slotId = gens>1 && j ? 2 : j;
+            auto* pm = j ? u.tex[2*slotId-1] : u.pm;
+            auto* nm = j ? u.tex[2*slotId] : u.nm;
+            xf.pos_matrix(ids[j],pm);
+            float rows[3][3];
+            xf.normal_matrix(ids[j],rows);
+            for (int i=0;i<3;i++) std::memcpy(nm[i],rows[i],12);
+        }
+        // Normal transforms use xyz only.
+        u.nm[0][3]=comp_scale(real.pos_shift);  // V41: the draw's own scales, see near()
+        u.nm[1][3]=float(gens);
+        // Negative UV scale selects signed 16-bit normals in map.vert.
+        u.nm[2][3]=(wide ? -1.f : 1.f)*comp_scale(real.tex_shift[0]);
+        std::memcpy(u.proj,dec.proj,sizeof u.proj);
+        u.depth[0]=dec.zr; u.depth[1]=dec.zf;
+        u.depth[2]=plan.need_normal ? 1.f : 0.f;
+        const auto& ch = dec.chans[0];
+        const bool active = dec.num_chan != 0;
+        for(int i=0;i<4;i++) {
+            u.mat[i]=active ? ch.mat[i] : 1.f;
+            u.amb[i]=ch.amb[i];
+            u.second[i]=dec.num_chan>1 ? dec.chans[1].mat[i] : 1.f;
+        }
+        u.flags[0]=active && !noColor && ch.vertex_colour;
+        u.flags[1]=active && !noColor && ch.vertex_alpha;
+        u.flags[2]=active && !noColor && ch.vertex_ambient;
+        u.flags[3]=active && ch.lit ? (ch.diffuse_func ? 2.f : 1.f) : 0.f;
+        u.depth[3]=float(ch.n_lights);
+        for(size_t i=0;i<ch.n_lights;i++) {
+            std::memcpy(u.lp[i],ch.lights_pos[i],12);
+            std::memcpy(u.lc[i],ch.lights_col[i],12);
+        }
+        if (active && ch.lit && ch.attenuated) {
+            // Falloff terms of at most two lights use the slots of lights 4-7.
+            u.flags[3]=ch.diffuse_func ? 4.f : 3.f;
+            for(size_t i=0;i<ch.n_lights;i++) {
+                std::memcpy(u.lp[4+2*i],ch.lights_dir[i],12);
+                std::memcpy(u.lp[5+2*i],ch.lights_cos[i],12);
+                std::memcpy(u.lc[4+2*i],ch.lights_dist[i],12);
+                u.lp[4+2*i][3]=ch.specular ? 1.f : 0.f;
+            }
+        }
+        for(unsigned i=0;i<gens;i++) {
+            const auto& t = plan.tg[i];
+            xf.pos_matrix(t.mtx_def & 63,u.tex[i]);
+            u.info[i][0]=float(t.row); u.info[i][1]=float(t.ty);
+            u.info[i][2]=t.abc1; u.info[i][3]=t.stq;
+        }
+        draw.map = slot;
+        draw.vertices.clear();
+        return true;
+    }
+
     FmtEntry fmt_cache[8];        // VAT format cache, keyed by the CP registers it reads
     DecodeSetup dec;              // XF-derived vertex decode constants (cached until XF changes)
     bool state_dirty = true;      // BP/XF display state changed since the last draw
@@ -1769,6 +2141,10 @@ void bp_write(Gx::Impl& s, GxStats& stats, uint32_t reg, uint32_t value, const u
             c.clear_color[1] = (uint8_t)((gb >> 8) & 255);
             c.clear_color[2] = (uint8_t)(gb & 255);
             c.clear_color[3] = (uint8_t)((ar >> 8) & 255);
+            // V37: the SDK's own start-up colour (64,64,64) flashed for a frame after a
+            // reset, where the console still shows a black screen.
+            if (c.to_xfb && c.clear_color[0] == 64 && c.clear_color[1] == 64 && c.clear_color[2] == 64)
+                c.clear_color[0] = c.clear_color[1] = c.clear_color[2] = 0;
             c.clear_z = r[kClearZ];
             c.half_scale = ((v >> 9) & 1) != 0;
             c.format = (uint8_t)(f / 2 + (f & 1) * 8);
@@ -1776,6 +2152,7 @@ void bp_write(Gx::Impl& s, GxStats& stats, uint32_t reg, uint32_t value, const u
             c.color_update = ((r[kBlendMode] >> 3) & 1) != 0;
             c.alpha_update = ((r[kBlendMode] >> 4) & 1) != 0;
             c.z_update = ((r[kZMode] >> 4) & 1) != 0;
+            c.pe_control = r[0x43];
             if (sink) sink->on_copy(c, ram, s.tluts);
             break;
         }
@@ -1801,6 +2178,48 @@ void bp_write(Gx::Impl& s, GxStats& stats, uint32_t reg, uint32_t value, const u
             break;
     }
 }
+
+// Merge only complete, adjacent draws of the identical opcode. All state,
+// array bindings and VAT slots are unchanged until the next non-draw command.
+// Never retain a pointer across a FIFO chunk or display-list boundary.
+struct DrawBatch {
+    uint8_t bytes[64*10];
+    // Bit i marks a copy of vertex i-1, within this draw only.
+    uint64_t repeats = 0;
+    size_t groups = 1, original = 0, vertices = 0, consumed = 0;
+    void collect(const uint8_t* d, size_t avail, size_t stride, GxPrim prim, size_t n) {
+        vertices = original = n;
+        consumed = 3+n*stride;
+        if (!stride || stride > 10 || n < 3 || n >= 62 || consumed > avail) return;
+        const bool strip = prim == GxPrim::TriangleStrip;
+        unsigned unit = prim == GxPrim::Triangles ? 3 : prim == GxPrim::Quads ? 4 : 0;
+        if (!strip && (!unit || n%unit)) return;
+        while (avail-consumed >= 3 && d[consumed] == d[0]) {
+            const uint8_t* next = d+consumed;
+            const size_t m = be16(next+1);
+            const size_t pad = strip ? 2+(vertices&1) : 0;
+            if (m < 3 || (!strip && m%unit) || vertices+pad+m > 64 ||
+                3+m*stride > avail-consumed) break;
+            if (groups == 1) std::memcpy(bytes,d+3,n*stride);
+            if (strip) {
+                // Repeated endpoints create zero-area bridge triangles. Make
+                // the next strip start at an even index to preserve winding.
+                std::memcpy(bytes+vertices*stride,bytes+(vertices-1)*stride,stride);
+                for (size_t j=1;j<pad;++j)
+                    std::memcpy(bytes+(vertices+j)*stride,next+3,stride);
+                // Last endpoint repeats once. The first endpoint of the
+                // following strip repeats through its first actual vertex.
+                repeats |= (1ull | (((1ull << (pad-1))-1) << 2)) << vertices;
+                vertices+=pad;
+            }
+            std::memcpy(bytes+vertices*stride,next+3,m*stride);
+            vertices+=m;
+            original+=m;
+            consumed+=3+m*stride;
+            ++groups;
+        }
+    }
+};
 
 // Run one command at d[0..avail). Returns bytes consumed, or kNeedMore when the
 // command continues past the data present (a burst boundary or a truncated list).
@@ -1838,8 +2257,9 @@ ptrdiff_t exec(Gx::Impl& s, GxStats& stats, const uint8_t* d, size_t avail, cons
             const size_t count = (size_t)(((h >> 16) & 0xF) + 1);
             const size_t addr = h & 0xFFFF;
             if (avail < 5 + 4 * count) return kNeedMore;
+            const auto before = s.xf.version;
             for (size_t i = 0; i < count; i++) s.xf.write(addr + i, be32(d + 5 + 4 * i));
-            if (addr + count > 0x1000) s.state_dirty = true;  // XF registers feed the render state
+            if (addr + count > 0x1000 && s.xf.version != before) s.state_dirty = true;
             return (ptrdiff_t)(5 + 4 * count);
         }
         case 0x20:
@@ -1924,6 +2344,7 @@ ptrdiff_t exec(Gx::Impl& s, GxStats& stats, const uint8_t* d, size_t avail, cons
         }
         if (valid) {
             GxDrawCall& draw = s.draw;
+            draw.map.reset();
             draw.prim = prim;
             s.verts.swap(draw.vertices);
             if (!s.dec.valid || s.dec.xf_version != s.xf.version) update_decode_setup(s.xf, s.dec);
@@ -1938,25 +2359,82 @@ ptrdiff_t exec(Gx::Impl& s, GxStats& stats, const uint8_t* d, size_t avail, cons
             }
             if (s.state_dirty) {
                 s.bp.render_state(s.xf, draw.state);
-                draw.state_serial = ++s.state_serial;
+                draw.state.serial = draw.state_serial = ++s.state_serial;
                 s.state_dirty = false;
             }
-            const uint64_t t0 = profile_ns();
-            decode_vertices(fc.f, fc.layout, fc.plan, s.cp, s.xf, s.dec, ram, d + 3, count * size, count, size,
-                            draw.state.nuv, draw.vertices);
-            g_guest_perf.decode_ns.fetch_add(profile_ns() - t0, std::memory_order_relaxed);
-            stats.draws += 1;
-            stats.vertices += count;
+            DrawBatch batch;
+            const bool batching = gpuMapEnabled.load(std::memory_order_relaxed);
+            if (batching) batch.collect(d,avail,size,prim,count);
+            const bool merged = batch.groups > 1;
+            const size_t submitted = merged ? batch.vertices : count;
+            const uint8_t* indices = merged ? batch.bytes : d+3;
+            unsigned path = 0;
+            auto decode = [&]<unsigned M>() {
+                decode_vertices<M>(path, fc.f, fc.layout, fc.plan, s.cp, s.xf, s.dec, ram,
+                                   indices, submitted * size, submitted, size, draw.state.nuv, draw.vertices, batch.repeats);
+            };
+            auto match = [&](unsigned i) {
+                const auto& k = mapFormats[i];
+                return fc.lo == k.lo && fc.hi == k.hi && fc.a == k.a && draw.state.nuv == k.uv;
+            };
+            auto transform = [&]<unsigned M>() {
+                if (batching && s.mapDraw<M>(fc.f,fc.plan,ram,indices,submitted,batch.repeats))
+                    path = 31; // distinct from CPU formats 3..18
+                else
+                    decode.template operator()<M>();
+            };
+            if (fc.b != 0xc82412e7 || fc.c != 0x04824120) decode.template operator()<0>();
+            else if (match(1)) transform.template operator()<1>();
+            else if (match(2)) transform.template operator()<2>();
+            else if (match(3)) transform.template operator()<3>();
+            else if (match(4)) transform.template operator()<4>();
+            else if (match(5)) transform.template operator()<5>();
+            else if (match(6)) transform.template operator()<6>();
+            else if (match(7)) transform.template operator()<7>();
+            else if (match(8)) transform.template operator()<8>();
+            else if (match(9)) transform.template operator()<9>();
+            else if (match(10)) transform.template operator()<10>();
+            else if (match(11)) transform.template operator()<11>();
+            else if (match(12)) transform.template operator()<12>();
+            else if (match(13)) transform.template operator()<13>();
+            else if (match(14)) transform.template operator()<14>();
+            else if (match(15)) transform.template operator()<15>();
+            else if (match(16)) transform.template operator()<16>();
+            else {
+                // V41: many battlefields (chapter 2's first) differ from a known format only in the
+                // scale of the positions or texture coordinates. The GPU takes both as numbers; the
+                // CPU decoded those scenes vertex by vertex, four fifths of this thread's work.
+                auto near = [&](unsigned i) {
+                    constexpr uint32_t posShift = 0x1fu << 4, texShift = 0x1fu << 25;
+                    const auto& k = mapFormats[i];
+                    return fc.lo == k.lo && fc.hi == k.hi && draw.state.nuv == k.uv &&
+                           ((fc.a ^ k.a) & ~(posShift | texShift)) == 0;
+                };
+                auto scaled = [&]<unsigned M>() {
+                    if (path || !near(M)) return;
+                    if (s.mapDraw<M>(fc.f,fc.plan,ram,indices,submitted,batch.repeats)) path = 31;
+                    else decode.template operator()<0>(), path = 32;
+                };
+                if (batching) [&]<unsigned... I>(std::integer_sequence<unsigned, I...>) {
+                    (scaled.template operator()<I + 1>(), ...);
+                }(std::make_integer_sequence<unsigned, std::size(mapFormats) - 1>());
+                if (!path) decode.template operator()<0>();
+            }
+            if (__builtin_expect(draw.state.wide2d && submitted == 4 && !draw.state.used_tex, 0))
+                widen_layer(draw);
+            stats.draws += batch.groups;
+            stats.vertices += merged ? batch.original : count;
             draw.tlut_serial = s.tlut_serial;
             if (sink) sink->on_draw(draw, ram, s.tluts);
             s.verts.swap(draw.vertices);
+            if (merged) return (ptrdiff_t)batch.consumed;
         }
         return (ptrdiff_t)need;
     }
     // The stream is out of step: skip to the next run of zero bytes (the game's next flush).
     stats.unknown += 1;
     if (!s.lost && stats.unknown <= 8) {
-        std::fprintf(stderr,
+        log_printf(
                      "gx: command 0x%02x is not valid here; the stream is out of step, skipping to the next flush "
                      "(number %llu)\n",
                      op, (unsigned long long)stats.unknown);

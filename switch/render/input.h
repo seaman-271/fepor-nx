@@ -8,11 +8,9 @@ namespace fepor_nx {
 
 // Owns the libnx PadState on a dedicated thread. The thread samples the
 // controller at 500 Hz, maps buttons/sticks to the GameCube PadState and sends
-// every change to the runtime. Button changes must hold for 8 ms before they
-// are sent (a Switch press can bounce through a short release, which the 60 Hz
-// guest SI poll would see as two presses); stick values go out immediately.
-// The guest SI port latches the latest state once per retrace (60 Hz), so short
-// taps are not stretched. MINUS opens/closes the settings menu and is not sent
+// every change to the runtime. Presses and sticks go out immediately. SI latches D-pad taps.
+// Other buttons retain the 8 ms release filter. The guest samples once per
+// retrace (60 Hz). MINUS opens/closes the settings menu and is not sent
 // to the guest; while the menu is open, game input is held at neutral.
 class Input {
 public:

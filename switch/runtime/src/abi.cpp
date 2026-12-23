@@ -62,6 +62,8 @@ fepor::HostFn abi_find_function(uint32_t target) {
         for (uint32_t a : recent) fepor::rt::log_printf(" %08x", a);
         fepor::rt::log_printf("\n");
     }
+    fepor::rt::card_flush();
+    fepor::rt::log_flush();
     std::_Exit(70);
 }
 
@@ -147,10 +149,16 @@ uint32_t fepor_mfdec() {
 }
 
 uint32_t fepor_hw_read(uint32_t ea, int size) {
+    // V7: locked-cache scratch (skinning, GX) before device decoding.
+    if (const uint8_t* p = fepor::lc_ptr(ea, (uint32_t)size)) return fepor::lc_load(p, (uint32_t)size);
     return fepor::rt::machine().hw.read(ea, (uint32_t)size);
 }
 
 void fepor_hw_write(uint32_t ea, uint32_t value, int size) {
+    if (uint8_t* p = fepor::lc_ptr(ea, (uint32_t)size)) {
+        fepor::lc_store(p, value, (uint32_t)size);
+        return;
+    }
     fepor::rt::Machine& m = fepor::rt::machine();
     m.hw.write(ea, value, (uint32_t)size, m.ram.data());
 }
@@ -163,6 +171,7 @@ void fepor_enter(uint32_t addr) {
 }
 
 uint32_t fepor_ticks = 256;
+uint8_t* fepor_lc = nullptr;
 
 void fepor_poll(fepor::Context* c) {
     fepor_ticks = 256;

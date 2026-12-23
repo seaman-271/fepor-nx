@@ -38,6 +38,17 @@ layout(std140, binding = 0) uniform FeporState
     vec4 canvas;      // .xy = 1 / copy canvas size in pixels (texel centre clamp)
 } S;
 
+
+// UI area resampling. Negative z marks the source dimensions.
+vec2 uiAreaUV(vec2 uv, vec2 sizePx)
+{
+    vec2 p = uv * sizePx;
+    vec2 footprint = clamp(fwidth(p), vec2(0.0001), vec2(1.0));
+    vec2 boundary = floor(p + 0.5);
+    vec2 center = boundary + clamp((p - boundary) / footprint, vec2(-0.5), vec2(0.5));
+    return clamp(center, vec2(0.5), sizePx - vec2(0.5)) / sizePx;
+}
+
 layout(binding = 0) uniform sampler2D tex0;
 layout(binding = 1) uniform sampler2D tex1;
 layout(binding = 2) uniform sampler2D tex2;
@@ -57,9 +68,21 @@ float pick4(vec4 v, int s)
     return v.w;
 }
 
+// V19: tools/embed_shaders.py builds specialised copies of this file by
+// defining SPEC with the TEV configuration as constants (see render/tev_spec.h):
+// kSwaps, SPEC_AC0/SPEC_AC1/SPEC_LOGIC and SPEC_STAGES (one tev_stage() call
+// per stage with literal arguments). Every branch on them then folds away.
+#ifdef SPEC
+#define SWAP_TABLE(t) kSwaps[t]
+#define TEX_IS_COPY(flags, ts) (((flags >> 9) & 1) != 0)
+#else
+#define SWAP_TABLE(t) S.swaps[t]
+#define TEX_IS_COPY(flags, ts) (ts.z > 0.5)
+#endif
+
 vec4 swizzle4(vec4 v, int table)
 {
-    ivec4 t = S.swaps[table & 3];
+    ivec4 t = SWAP_TABLE(table & 3);
     return vec4(pick4(v, t.x), pick4(v, t.y), pick4(v, t.z), pick4(v, t.w));
 }
 
@@ -146,19 +169,9 @@ bool alpha_pass(int mode, int aq, int ref)
     return true;
 }
 
-void main()
+void tev_stage(int n, int ce, int ae, int flags)
 {
-    rg0 = S.regs[0];  // already scaled to 0..1 by the renderer
-    rg1 = S.regs[1];
-    rg2 = S.regs[2];
-    rg3 = S.regs[3];
-
-    const int stages = S.meta.x;
-    for (int n = 0; n < stages; n++)
     {
-        const int ce = S.cenv[n].x;
-        const int ae = S.aenv[n].x;
-        const int flags = S.stg[n].x;
         const vec4 kc = S.kcol[n];
         const vec4 ka = S.kalpha[n];
 
@@ -171,7 +184,7 @@ void main()
             vec2 uvn = vec2(uv.x / q, uv.y / q);
             const vec4 ts = S.texscale[m];
             vec2 st;
-            if (ts.z > 0.5) {
+            if (TEX_IS_COPY(flags, ts)) {
                 // EFB copy: wrap in the copy's own texel space, then keep the
                 // fetch inside the copied rectangle of the fixed canvas.
                 const int wp = int(ts.w + 0.5);
@@ -188,6 +201,7 @@ void main()
                 st = clamp(st, hcl, ts.xy - hcl);
             } else {
                 st = uvn * ts.xy;
+                if (ts.z < 0.0) st = uiAreaUV(st, vec2(-ts.z, ts.w));
             }
             tex = swizzle4(sample_map(m, st), (ae >> 2) & 3);
         } else {
@@ -294,11 +308,30 @@ void main()
         else if (adest == 2) rg2.a = ares;
         else rg3.a = ares;
     }
+}
+
+void main()
+{
+    rg0 = S.regs[0];  // already scaled to 0..1 by the renderer
+    rg1 = S.regs[1];
+    rg2 = S.regs[2];
+    rg3 = S.regs[3];
+
+#ifdef SPEC
+    SPEC_STAGES
+    const int ac0 = SPEC_AC0;
+    const int ac1 = SPEC_AC1;
+    const int logic = SPEC_LOGIC;
+#else
+    const int stages = S.meta.x;
+    for (int n = 0; n < stages; n++)
+        tev_stage(n, S.cenv[n].x, S.aenv[n].x, S.stg[n].x);
 
     // alpha test: compare 0 / reference 0 and compare 1 / reference 1, combined by the logic op
     const int ac0 = S.meta.y;
     const int ac1 = S.meta.z;
     const int logic = S.meta.w;
+#endif
     if (!(ac0 == 7 && ac1 == 7 && logic == 0)) {
         const int aq = int(floor(rg0.a * 255.0 + 0.5));
         const bool t0 = alpha_pass(ac0, aq, S.aref.x);

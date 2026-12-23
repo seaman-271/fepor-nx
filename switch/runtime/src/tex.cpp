@@ -162,21 +162,14 @@ void decode_texture_to(uint8_t* dst, uint8_t format, uint32_t w, uint32_t h, con
                     const uint8_t* s = t + (size_t)y * 8;
                     const uint8_t* s2 = s + 32;
                     uint8_t* d = dst + ((size_t)(by * 4 + y) * w + (size_t)bx * 4) * 4;
-#if defined(__ARM_NEON)
-                    // s holds (a, r) pairs, s2 holds (g, b) pairs: deinterleave
-                    // both rows and store RGBA order.
-                    const uint8x8x2_t ar = vld2_u8(s);
-                    const uint8x8x2_t gb = vld2_u8(s2);
-                    const uint8x8x4_t q = {{ar.val[1], gb.val[0], gb.val[1], ar.val[0]}};
-                    vst4_u8(d, q);
-#else
+                    // RGBA8 has four pixels per tile row. Read 8 bytes per plane
+                    // and write exactly 16 bytes, including on the final row.
                     for (uint32_t x = 0; x < 4; x++) {
                         d[4 * x + 0] = s[2 * x + 1];
                         d[4 * x + 1] = s2[2 * x];
                         d[4 * x + 2] = s2[2 * x + 1];
                         d[4 * x + 3] = s[2 * x];
                     }
-#endif
                 }
             }
         }

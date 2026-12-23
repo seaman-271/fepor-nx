@@ -28,6 +28,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXPECT_SHA1="9d00d7d407750b82cb1cfccc56f8aa8a89cc8851"
+EXPECT_WIDE="5a2716b2b801746c0bf0bc4c148831eaad43ee2e"  # after tools/gecko_wide.py
 EXPECT_SIZE=2776512
 DEFAULT_TARGET_DIR="/tmp/fepor-target"
 
@@ -94,7 +95,9 @@ report_hash() {
     size="$(stat -c %s "$f")"
     sha1="$(sha1sum "$f" | cut -d' ' -f1)"
     echo "main.dol: $size bytes, SHA-1 $sha1"
-    if [ "$size" = "$EXPECT_SIZE" ] && [ "$sha1" = "$EXPECT_SHA1" ]; then
+    if [ "$sha1" = "$EXPECT_WIDE" ]; then
+        echo "hash: OK (USA main.dol with the 16:9 code; ignore the generator's 'not a verified version' warning)"
+    elif [ "$size" = "$EXPECT_SIZE" ] && [ "$sha1" = "$EXPECT_SHA1" ]; then
         echo "hash: OK (matches the verified GFEE01 main.dol)"
     else
         echo "hash: MISMATCH (want $EXPECT_SIZE bytes, SHA-1 $EXPECT_SHA1)" >&2

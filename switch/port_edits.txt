@@ -1,0 +1,260 @@
+# The port's own changes to the C++ that fepor-recomp generates; applied by tools/port_edits.py.
+# Only new text is stored here. All line numbers refer to the untouched generated file.
+#   @ file sha256-before sha256-after
+#   % first last          use the S16.8 fast paths battle_ld/battle_st for psq_ld/psq_st
+#   ~ line column length  replace that span of the line with the rest of this line
+#   - line count          remove lines
+#   + line count          insert the following "|" lines after this line
+@ unit_0000.cpp fee72838ba63af0dd05476e37a4fa4e3a4019833ee6717e09ec1a20f35a6d3ae 8447567d5c4334a69672f53c908874f2333f0f19da9a330a5a6c6567cd2b5ebc
+~ 689 11 11 0xffffff9au
+~ 690 11 6 0x358u
+~ 704 18 5 0x59u
+~ 13432 5 10 f_8000c0c0_exact
+@ unit_0005.cpp 0b874d1e77620a492c7d23d397acc5508484acb2a14cb11e6c126ff1f24ae684 9871c42c46975924caab913e08e91e02598c2f32b728964941cea38c55aa07e0
+~ 21254 5 10 f_80063614_exact
+@ unit_0006.cpp e3c4a9c8a895cf4e9b847d5602f43244d4860c2dbe435a756ff29e872c9e170f 40d31fe154c77517ea975993189ed3d338e7aa53ba2fd46856b86a6519c0a3bd
+% 6859 7061
++ 0 63
+|// FEPoR battle S16.8 specialization v1 (+V7 locked-cache pointer, +V24 native skinning)
+|#include "fepor/ppc.h"
+|#include "fepor/skin_v24.h"
+|namespace fepor {
+|#if defined(__aarch64__) && !defined(__linux__) && !defined(__APPLE__)
+|// Keep a cold, exact path for changed quantizers, devices and RAM boundaries.
+|__attribute__((noinline)) inline v2d battle_ld_slow(uint8_t* m, uint32_t ea, uint32_t g, uint32_t w) {
+|    return psq_ld(m, ea, g, w);
+|}
+|__attribute__((noinline)) inline void battle_st_slow(uint8_t* m, uint32_t ea, uint32_t g, uint32_t w, v2d v) {
+|    psq_st(m, ea, g, w, v);
+|}
+|// V7: the skinning loop (f_8006d54c/f_8006d66c) reads and writes the
+|// locked cache at 0xE0000000, which failed the RAM bound and took the slow
+|// byte-wise device path for every lane. Resolve RAM or locked cache to one
+|// host pointer; both hold guest byte order, so the decode is unchanged.
+|__attribute__((always_inline)) inline uint8_t* battle_ptr(uint8_t* m, uint32_t ea, uint32_t n) {
+|    const uint32_t at = ea & 0x3fffffffu;
+|    if (__builtin_expect(at <= kRamSize - n, 1)) return m + at;
+|    return lc_ptr(ea, n);
+|}
+|__attribute__((always_inline)) inline v2d battle_ld(uint8_t* m, uint32_t ea, uint32_t g, uint32_t w) {
+|    uint8_t* const p = battle_ptr(m, ea, w ? 2u : 4u);
+|    if (__builtin_expect(g != 0x08070807u || !p, 0))
+|        return battle_ld_slow(m, ea, g, w);
+|    if (w) {
+|        uint16_t raw;
+|        std::memcpy(&raw, p, 2);
+|        return v2d{(int16_t)__builtin_bswap16(raw) * 0x1p-8, 1.0};
+|    }
+|    // One unaligned word, endian swap per lane, widen and rescale exactly.
+|    uint32_t raw;
+|    std::memcpy(&raw, p, 4);
+|    v2d out;
+|    asm("fmov %s0, %w1\n\t"
+|        "rev16 %0.8b, %0.8b\n\t"
+|        "sshll %0.4s, %0.4h, #0\n\t"
+|        "sshll %0.2d, %0.2s, #0\n\t"
+|        "scvtf %0.2d, %0.2d, #8" : "=w"(out) : "r"(raw));
+|    return out;
+|}
+|__attribute__((always_inline)) inline void battle_st(uint8_t* m, uint32_t ea, uint32_t g, uint32_t w, v2d v) {
+|    uint8_t* const p = battle_ptr(m, ea, w ? 2u : 4u);
+|    if (__builtin_expect(g != 0x08070807u || !p, 0))
+|        return battle_st_slow(m, ea, g, w, v);
+|    // FCVTZS scales by 256 and truncates toward zero, with NaN -> 0.
+|    // Saturating narrowing preserves both signed endpoints. No guest FP
+|    // state depends on the host FPSR saturation flag.
+|    if (w) v = v2d{v.x, 0.0};
+|    uint32_t raw;
+|    asm("fcvtzs %1.2d, %1.2d, #8\n\t"
+|        "sqxtn %1.2s, %1.2d\n\t"
+|        "sqxtn %1.4h, %1.4s\n\t"
+|        "rev16 %1.8b, %1.8b\n\t"
+|        "fmov %w0, %s1" : "=r"(raw), "+w"(v));
+|    if (w) std::memcpy(p, &raw, 2);
+|    else std::memcpy(p, &raw, 4);
+|}
+|#else
+|inline v2d battle_ld(uint8_t* m, uint32_t ea, uint32_t g, uint32_t w) { return psq_ld(m,ea,g,w); }
+|inline void battle_st(uint8_t* m, uint32_t ea, uint32_t g, uint32_t w, v2d v) { psq_st(m,ea,g,w,v); }
+|#endif
+|} // namespace fepor
+~ 6837 0 15 static void f_8006d54c_exact
+~ 6940 0 15 static void f_8006d66c_exact
++ 7936 49
+|// V28: frame pacing without the 30 fps lock.
+|// The original frame end does two things when a frame crosses a display
+|// refresh: it waits for the next refresh anyway, and it sets flag 4, which makes
+|// the main loop skip the next draw and run the game logic twice. A frame a
+|// little over 16.7 ms therefore costs two refreshes, and "one draw + two logic
+|// steps" is then usually over 16.7 ms as well, so the scene stays at 30 fps.
+|// Here the number of logic steps run is compared with the number of refreshes
+|// elapsed. The game still runs one step per refresh on average, so its speed
+|// is unchanged, but a late frame starts the next one at once and a draw is
+|// skipped only when the game is a whole refresh behind.
+|// The game's own 30 fps mode (flag 1: movie player, a few map effects) and
+|// "ignore overruns" mode (flag 8) keep their original behaviour.
+|// Set to false for the original pacing.
+|constexpr bool kSmoothPacing = true;
+|struct FramePace {
+|    uint32_t due = 0;      // refresh count at which the next frame is due
+|    uint32_t noWait = 0;   // frames since the last refresh wait
+|    bool valid = false;
+|    bool doubled = false;  // the frame now ending ran two logic steps
+|};
+|static FramePace g_pace;  // main guest thread only
+|
+|// Returns true when the frame must wait for the next refresh.
+|static bool frame_pace(uint8_t* m, uint32_t flagAddr, uint32_t startCount, uint32_t now) {
+|    uint32_t flags = ld32(m, flagAddr);
+|    if (!kSmoothPacing || (flags & 9u)) {
+|        if (startCount != now && !(flags & 8u)) st32(m, flagAddr, flags | 4u);
+|        g_pace.valid = g_pace.doubled = false;
+|        return true;
+|    }
+|    g_pace.due += g_pace.doubled ? 2u : 1u;
+|    g_pace.doubled = false;
+|    int32_t late = (int32_t)(now - g_pace.due);
+|    // First frame, or a load/stall: drop the lost time as the original does.
+|    if (!g_pace.valid || late > 3 || late < -1) {
+|        g_pace.valid = true;
+|        g_pace.due = now + 1u;
+|        late = -1;
+|    }
+|    if (late >= 1) {
+|        st32(m, flagAddr, flags | 4u);
+|        g_pace.doubled = true;
+|    }
+|    // Sleep now and then even under constant load; the lost refresh is caught up.
+|    if (late >= 0 && ++g_pace.noWait < 60u) return false;
+|    g_pace.noWait = 0;
+|    return true;
+|}
+|
+- 7992 1
++ 7991 4
+|    // V29: the game aborts a frame and resets its GPU after this many refreshes
+|    // without a finished frame. A slow frame here is a stall, not a hung GPU, and
+|    // the reset makes it far longer, so allow ten times as long.
+|    r[0] = ld32(m, (r[13] + 0xffff8594u)) * 10u;
+- 8371 14
++ 8370 2
+|    bool paceWait;  // no initialiser: a goto passes this point
+|    paceWait = frame_pace(m, r[13] + 0xffff9504u, ld32(m, (r[13] + 0xffff9500u)), r[3]);
+- 8429 1
++ 8428 2
+|    if (paceWait) f_802107a8(c);  // wait for the refresh
+|    else f_8020a51c(c);           // late: only let equal-priority threads run
+~ 8519 41 1  * 10u;  // V29: as above; this one halts the game
+- 8729 14
++ 8728 2
+|    bool paceWait;  // no initialiser: a goto passes this point
+|    paceWait = frame_pace(m, r[13] + 0xffff9504u, ld32(m, (r[13] + 0xffff9500u)), r[3]);
+- 8787 1
++ 8786 2
+|    if (paceWait) f_802107a8(c);  // wait for the refresh
+|    else f_8020a51c(c);           // late: only let equal-priority threads run
+~ 16177 11 6 0x1e9u
++ 20570 49
+|// V24: native versions of the two skinning kernels (see fepor/skin_v24.h).
+|// Same results as the exact paired-single path (checked against ppc.h over
+|// 1.2M random outputs, 0 differences); any unusual input takes the exact path.
+|static void f_8006d54c_exact(Context& __restrict c);
+|static void f_8006d66c_exact(Context& __restrict c);
+|#if defined(__aarch64__) && !defined(__linux__) && !defined(__APPLE__)
+|namespace {
+|// Matrix from f0..f7 if every element is exactly a single (always, since the
+|// matrix is built by ps_mul/ps_madd); otherwise nullopt -> exact path.
+|inline bool skin_matrix(const Context& c, skin_v24::Mat& M) {
+|    const double v[3][4] = {{c.f[0].x, c.f[2].x, c.f[4].x, c.f[6].x},
+|                            {c.f[0].y, c.f[2].y, c.f[4].y, c.f[6].y},
+|                            {c.f[1].x, c.f[3].x, c.f[5].x, c.f[7].x}};
+|    for (int i = 0; i < 3; i++)
+|        for (int k = 0; k < 4; k++) {
+|            const float f = (float)v[i][k];
+|            if (!((double)f == v[i][k])) return false;
+|            M.r[i][k] = f;
+|        }
+|    return true;
+|}
+|inline void skin_ticks(Context& c, uint32_t iters) {
+|    if (fepor_ticks > iters) { fepor_ticks -= iters; return; }
+|    fepor_ticks = 0;
+|    fepor_poll(&c);
+|}
+|inline bool skin_native(Context& c, uint32_t vecs, uint32_t every, uint32_t iters) {
+|    if (c.spr[918] != 0x08070807u || c.r[4] != c.r[5] || vecs == 0 || vecs > 0x10000u) return false;
+|    uint8_t* const p = battle_ptr(c.ram, c.r[4], vecs * 6u);
+|    skin_v24::Mat M;
+|    if (!p || !skin_matrix(c, M)) return false;
+|    skin_v24::run(p, vecs, M, every);
+|    skin_ticks(c, iters);
+|    return true;
+|}
+|}  // namespace
+|void f_8006d54c(Context& __restrict c) {
+|    const uint32_t n = c.r[6];  // vector pairs; every 2nd vector translated
+|    if (n == 0 || !skin_native(c, 2u * n, 2u, n)) f_8006d54c_exact(c);
+|}
+|void f_8006d66c(Context& __restrict c) {
+|    const uint32_t k = c.r[6] >> 1;  // 2 vectors if k == 1, else 4k; every 4th translated
+|    if (c.r[6] == 0 || k == 0 || !skin_native(c, k == 1 ? 2u : 4u * k, 4u, k)) f_8006d66c_exact(c);
+|}
+|#else
+|void f_8006d54c(Context& __restrict c) { f_8006d54c_exact(c); }
+|void f_8006d66c(Context& __restrict c) { f_8006d66c_exact(c); }
+|#endif
+|
+@ unit_0012.cpp 0d2d35c70db1c618123b880d4b1cc7a372cb5440f320a0dd774485bd9c1be1f7 7b0ca86d559662951a7561ce30df2d99c1b2894b19b83273fd6f939537d11ebc
+~ 256 19 5 0x65u
+~ 403 19 11 0xffffffa7u
+@ unit_0017.cpp 2be9cc174416afbe5a8c8e9b035317562b137539e650ba7f2248e496e85fa9f4 e59d7c38c70b9be3e01dece4a8a977427237211eed09f0e4bbed800e298e7030
+~ 28858 11 11 0xffffff9au
+@ unit_0019.cpp 6bdff4d363ee03fbbac01bde7e392afef4bc95b44f77d786df8ad5339d80e6c2 5bcf1bff9bcb3d6cd0f7fc24fd6b79f592a0db4075778b16717de30bd6f8fb1d
+~ 7403 11 5 0x80u
+~ 7454 11 6 0xf8u
+~ 7457 11 5 0x120u
+~ 7508 11 6 0xf8u
+~ 7511 11 5 0x120u
+~ 11462 11 6 0x1e1u
+@ unit_0022.cpp 13f26fbbeb639a3a8fb567c0e6b5d4f7153c4d4f6f7ff0f2afe1e6d01a80249c 35efdb683e714207ba075150e5e62b40c3e07b3e7e284d6a833e3e94e358c232
+~ 29963 11 11 0xffffff9au
+~ 29964 11 6 0x358u
+@ unit_0025.cpp 246cd70965e96fda272e66e43db8077d379231eddd9120c3886a0cc7fd46f969 22b1ba5b3dbd0447d2794f8a22a305bd293d47212d97743edcf6a4f0143d7019
+~ 643 18 11 0xffffffc3u
+@ unit_0027.cpp ea2c848829a992a3b0fa1b2d3c48e56c15e0a1ed0a3ddb5ae7eae38c48010052 aff12c70d569137b4f5122b373a1611c76ff626fb09e5ae902a8ff1a6ad196d8
+~ 2646 8 11  = fill(ldfs(m, (r[2] + 0xffffa564u)))
+~ 2647 15 1 2
+~ 2648 15 1 2
+@ unit_0029.cpp b126bd9ac8b4197468bb1f140c12b06099b279a69209638a7b252ea8eccc627d a277ef4c45a977a5c44cdf68c145b89372b6dfc9e606d90b7afe6f798cb5e0b1
+~ 5049 11 11 0xffffff9au
+@ unit_0030.cpp a4b3826a586f057026da4fd3b43aafe0f70c6a06c4adc7fdd7c8d932cbb00e72 a5ebb968238b3ab01d104fb6e77dc1ba5689359af5b8d7b31cbb8b82efb7d3f4
++ 2 1
+|extern "C" void fepor_osreport(fepor::Context*);  // V7
+~ 13453 5 10 f_80201ff0_exact
+~ 13479 5 10 f_80202024_exact
++ 20707 1
+|    fepor_osreport(&c);  // V7: mirror guest OSReport into the log
+@ unit_0031.cpp fef6461447d3dddea3987ead4683224e7841f636c2a905c2dbfd11c9e3d59290 613046745ce402aadf674bdf2cb277fa321cba42f82dd3f5f2891d28a729a56f
++ 2 1
+|extern "C" void fepor_os_reset(fepor::Context*);  // V37
++ 4138 1
+|    fepor_os_reset(&c);  // V37: OSResetSystem restarts the game in place; does not return
+@ unit_0032.cpp f2e137298369f304cea4e6c2a0a930978490cf9ed0ce3ba3b860a2dc58cb983b eba9f4bf5a051c111c4e82b5fbeaaf745ff89fe19baac3dd9c12acc461daf47a
+~ 19440 5 10 f_8021f750_exact
+~ 20112 5 10 f_8021fe4c_exact
+@ unit_0033.cpp f69fe97ab6ae4433d8889bf8f26a1c6d5fc89564825580300d9b0bd6f22f8d8c 21ee9a87284ae48c9a1034258b7d54efb2292d6b65e014953647e6fcfdd33ed5
+~ 996 5 10 f_80224304_exact
+~ 2010 5 10 f_80224d7c_exact
+~ 2043 5 10 f_80224dcc_exact
+@ unit_0034.cpp 50658f8209e0f2c3be01eaaa06269522f81ed9d5f833ed17be2b6ca530bf41ef f7bdc85389e01cc946ad76c0d3d1778f786a66552ad56f27d320e90732cfa8ba
+~ 20635 5 10 f_802387e8_exact
++ 27874 1
+|extern "C" void fepor_hle_THPVideoDecode(fepor::Context*);
++ 27875 5
+|    const auto saved_thp_r3 = c.r[3];
+|    fepor_hle_THPVideoDecode(&c);
+|    if (c.r[3] == 0) return;
+|    c.r[3] = saved_thp_r3;
+|
+@ unit_0036.cpp e1de5ffa56a4e5fba99238985f2db8430f5d9d260d1cb157cf0dbd38cc74d7f0 9accf0338df35790a0b236c64f3e2723b4287c4e1dee4833a28332d52242a288
+~ 3161 5 10 f_802643c0_exact

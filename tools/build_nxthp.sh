@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds switch/thirdparty/nxthp/nxthp.o: native THP video decode on the ARM CPU
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Builds switch/thirdparty/nxthp/out/nxthp.o: native THP video decode on the ARM CPU
 # using devkitPro's switch-ffmpeg (libavcodec's AV_CODEC_ID_THP decoder).
 # No reencode: it decodes the original game THP frames. Needs DEVKITPRO with
 # portlibs/switch (libavcodec.a, libavutil.a).

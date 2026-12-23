@@ -27,12 +27,34 @@ layout(location = 7) out vec3 v_uv5;
 layout(location = 8) out vec3 v_uv6;
 layout(location = 9) out vec3 v_uv7;
 
+// Fog terms (see write_fog); only in the variant tools/embed_shaders.py builds with FOG.
+#ifdef FOG
+layout(location = 2, component = 3) out float v_fogW;
+layout(location = 3, component = 3) out float v_fogD;
+layout(location = 4, component = 3) out float v_fogX;
+#endif
+
 layout(std140, binding = 0) uniform Vert
 {
     vec4 vp;   // .x, .y, .z (width), .w (height): GX viewport in guest pixels
     vec4 efb;  // .x = half width of the guest EFB in guest pixels (320 or 432)
     vec4 pick; // .x = texture coordinate set for the 1-stage shader (unused here)
+    vec4 fogA, fogColor, fogRange;  // VertUbo in render_dk.cpp
 } V;
+
+// V36 fog. GX: f = A / (B - z) * range(x) - C, with z = zw / w. Three terms that are
+// linear in clip space travel in the unused fourth component of the first three
+// texture coordinates: distance = x / y and range offset = z / w ratios, formed per
+// pixel by apply_fog() in tools/embed_shaders.py, the way projected textures are.
+// V33-V35 used two locations of their own, which looked wrong on the console.
+#ifdef FOG
+void write_fog(float zw, float w, float sx)
+{
+    v_fogW = w;
+    v_fogD = V.fogA.w != 0.0 ? 0.0 : V.fogA.y * w - zw;
+    v_fogX = V.fogA.w != 0.0 ? zw : (sx - V.fogRange.x) * V.fogRange.y * w;
+}
+#endif
 
 void main()
 {
@@ -49,6 +71,9 @@ void main()
     const float xn = sx / V.efb.x - 1.0;
     const float yn = 1.0 - sy / 264.0;
     gl_Position = vec4(xn * w, yn * w, a_pos.z, w);
+#ifdef FOG
+    write_fog(a_pos.z, w, sx);
+#endif
     v_col0 = a_col0;
     v_col1 = a_col1;
     v_uv0 = a_uv0;

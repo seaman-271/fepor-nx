@@ -4,6 +4,7 @@
 //
 // OSContext layout (SDK offsets): gpr[32] at 0x00, cr 0x80, lr 0x84, ctr 0x88,
 // xer 0x8C, srr0 0x198, srr1 0x19C, state 0x1A2, gqr[8] at 0x1A4.
+#include <csetjmp>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -133,6 +134,43 @@ __attribute__((noinline)) void restore_wrapped(fepor::Context* c, uint32_t ctx) 
     c->r[3] = rd(0xC);
 }
 
+// One guest CR byte represents two fields. Expand four bytes instead of
+// extracting 32 individual flags on each ordinary thread resume.
+struct CrPair { fepor::CRF hi, lo; };
+static_assert(sizeof(CrPair) == 8);
+struct CrTable {
+    CrPair pairs[256]{};
+    static constexpr fepor::CRF field(unsigned n) {
+        return {(uint8_t)(n >> 3 & 1), (uint8_t)(n >> 2 & 1),
+                (uint8_t)(n >> 1 & 1), (uint8_t)(n & 1)};
+    }
+    constexpr CrTable() {
+        for (unsigned i = 0; i < 256; ++i) pairs[i] = {field(i >> 4), field(i)};
+    }
+};
+constexpr CrTable cr_table{};
+
+inline void restore_cr(fepor::CRF (&cr)[8], const uint8_t* bytes) {
+    for (int i = 0; i < 4; ++i)
+        std::memcpy(cr + 2*i, &cr_table.pairs[bytes[i]], sizeof(CrPair));
+}
+
+inline uint32_t save_cr(const fepor::CRF (&cr)[8]) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    // Each flag is a byte containing 0 or 1. Weight them by 8,4,2,1
+    // in the high byte. Preserve mfcr semantics for noncanonical bytes.
+    uint32_t out = 0, flags = 0;
+    for (int i = 0; i < 8; ++i) {
+        uint32_t v;
+        std::memcpy(&v, &cr[i], 4);
+        flags |= v;
+        out = (out << 4) | ((v * 0x08040201u) >> 24);
+    }
+    if (__builtin_expect((flags & 0xfefefefeu) == 0, 1)) return out;
+#endif
+    return fepor::mfcr(cr);
+}
+
 /// Load the registers an OSLoadContext would restore. Exception contexts restore everything.
 inline void restore(fepor::Context* c, uint32_t ctx) {
     Machine& m = machine();
@@ -162,11 +200,7 @@ inline void restore(fepor::Context* c, uint32_t ctx) {
     }
     for (int i = first; i < 32; i++) c->r[i] = rd(4u * (uint32_t)i);
     for (int i = 1; i < 8; i++) c->spr[kSprGqr0 + i] = rd(kOffGqr + 4u * (uint32_t)i);
-    const uint32_t crv = rd(kOffCr);
-    for (int i = 0; i < 8; i++) {
-        const uint32_t n = crv >> (28 - 4 * i);
-        c->cr[i] = fepor::CRF{(uint8_t)(n >> 3 & 1), (uint8_t)(n >> 2 & 1), (uint8_t)(n >> 1 & 1), (uint8_t)(n & 1)};
-    }
+    restore_cr(c->cr, q + kOffCr);
     c->lr = rd(kOffLr);
     c->ctr = rd(kOffCtr);
     c->xer = fepor::xer_unpack(rd(kOffXer));
@@ -204,7 +238,7 @@ extern "C" void fepor_hle_OSSaveContext(fepor::Context* c) {
     auto body = [&](auto&& wr) {
         for (int i = 13; i < 32; i++) wr(4u * (uint32_t)i, c->r[i]);
         for (int i = 1; i < 8; i++) wr(kOffGqr + 4u * (uint32_t)i, c->spr[kSprGqr0 + i]);
-        wr(kOffCr, fepor::mfcr(c->cr));
+        wr(kOffCr, save_cr(c->cr));
         wr(kOffLr, c->lr);
         wr(kOffSrr0, c->lr);
         wr(kOffSrr1, c->msr);
@@ -309,6 +343,50 @@ extern "C" void fepor_hle_OSLoadContext(fepor::Context* c) {
     c->spr[kSprHleStatus] = tok.after_irq ? 1u : 0u;
 }
 
+// ---- V37: soft reset
+namespace fepor::rt {
+namespace {
+std::jmp_buf g_restart;
+uint32_t (*g_reboot)() = nullptr;
+}  // namespace
+
+void guest_run(uint32_t start, uint32_t (*reboot)()) {
+    static uint32_t entry;  // static: must survive the longjmp
+    entry = start;
+    g_reboot = reboot;
+    // The game jumps back here from whichever guest thread asked for the reset.
+    // Its other stacks are never entered again; sched_init() frees them. Guest
+    // frames own no host resources, so nothing is lost by skipping them.
+    if (setjmp(g_restart) != 0) {
+        entry = g_reboot();
+        if (entry == 0) die("soft reset: the game could not be started again");
+    }
+    static fepor::Context ctx;
+    ctx = {};
+    ctx.ram = machine().ram_ptr();
+    ctx.spr[287] = 0x00083214u;  // Gekko PVR
+    sched_init(&ctx);
+    fepor::HostFn f = abi_find_function(entry);
+    if (!f) die("entry point %08x has no generated function", entry);
+    hle_run(f, &ctx);
+    if (sched_unwinding()) sched_serve_boot();
+    log_printf("guest: the entry point %08x returned\n", entry);
+}
+
+void request_soft_reset() {
+    // The "reset button was pressed and released" flag of the game's own check,
+    // which runs once a frame (0x8005ae78 in GFEE01).
+    machine().ram[0x3672e3] = 1;
+}
+}  // namespace fepor::rt
+
+extern "C" void fepor_os_reset(fepor::Context* c) {
+    using namespace fepor::rt;
+    if (!g_reboot) die("OSResetSystem(%u, %#x) from %08x", c->r[3], c->r[4], c->lr);
+    log_printf("guest: soft reset (code %#x)\n", c->r[4]);
+    std::longjmp(g_restart, 1);
+}
+
 // Native replacement for the guest THPVideoDecode (0x8023C56C, Dolphin SDK THP
 // library). Decodes the original THP frame with FFmpeg's THP decoder and writes
 // GX_TF_I8 tiled Y/U/V planes into the guest's buffers.
@@ -336,14 +414,87 @@ extern "C" void fepor_hle_THPVideoDecode(fepor::Context* c) {
         len = (int)m.read_u32(r25 & ~3u);
     }
     int w = 0, h = 0;
+    const auto thp_start = profile_ns();
+    display_movie(now_ns());
     const int rc = nxthp_decode(file, len, ty, tu, tv, &w, &h);
     static int calls = 0, errs = 0;
     calls++;
     if (rc != 0) {
         errs++;
         if (errs <= 4) log_printf("THP: native decode failed (%d) file=%08x frame %d\n", rc, c->r[3], calls);
-    } else if (calls == 1) {
-        log_printf("THP: native decode active, first frame %dx%d\n", w, h);
+    } else {
+        static unsigned frames = 0;
+        static uint64_t elapsed = 0;
+        elapsed += profile_ns() - thp_start;
+        if (++frames == 1) log_printf("THP: native decode active, first frame %dx%d\n", w, h);
+        if (frames % 60 == 0) {
+            log_printf("THP: %u decoded, %d errors, last 60 avg %.2f ms/frame\n",
+                       frames, errs, double(elapsed) / 60000000.0);
+            elapsed = 0;
+        }
     }
     c->r[3] = (uint32_t)rc;
+}
+
+// V7: guest OSReport (0x80205fac) mirrored into the log. The game's own
+// warnings (for example "ABORTING FRAME" when the draw-done token times out
+// at the end of a map frame) were invisible before. Integer arguments come
+// from r4..r10; float arguments are not decoded. Rate limited so a chatty
+// caller cannot stall the guest thread on SD writes.
+extern "C" void fepor_osreport(fepor::Context* c) {
+    using namespace fepor::rt;
+    static uint64_t window = 0;
+    static unsigned lines = 0, dropped = 0;
+    const uint64_t now = profile_ns();
+    if (now - window >= 2000000000ull) {
+        if (dropped) log_printf("osreport: %u lines dropped\n", dropped);
+        window = now;
+        lines = dropped = 0;
+    }
+    if (++lines > 32) { ++dropped; return; }
+    const uint8_t* ram = machine().ram.data();
+    auto gstr = [&](uint32_t ea, char* out, size_t cap) {
+        size_t n = 0;
+        const uint32_t p = ea & 0x3FFFFFFFu;
+        while (n + 1 < cap && p + n < kRamSize && ram[p + n]) { out[n] = (char)ram[p + n]; ++n; }
+        out[n] = 0;
+    };
+    char fmt[256], out[512];
+    gstr(c->r[3], fmt, sizeof fmt);
+    size_t o = 0;
+    int arg = 4;
+    auto put = [&](const char* t) { while (*t && o + 1 < sizeof out) out[o++] = *t++; };
+    for (const char* f = fmt; *f && o + 1 < sizeof out; ++f) {
+        if (*f != '%') { out[o++] = *f; continue; }
+        // Copy flags/width/precision, drop length modifiers, then format one argument.
+        char spec[16] = "%";
+        size_t k = 1;
+        ++f;
+        while (*f && std::strchr("-+ #0123456789.", *f) && k < 10) spec[k++] = *f++;
+        while (*f && std::strchr("hlLqjzt", *f)) ++f;
+        if (!*f) break;
+        const char conv = *f;
+        char tmp[300];
+        if (conv == '%') { put("%"); continue; }
+        if (std::strchr("eEfgGaA", conv)) { put("<float>"); continue; }
+        const uint32_t v = arg <= 10 ? c->r[arg++] : 0;
+        if (conv == 's') {
+            char sv[256];
+            gstr(v, sv, sizeof sv);
+            spec[k++] = 's'; spec[k] = 0;
+            std::snprintf(tmp, sizeof tmp, spec, sv);
+        } else if (std::strchr("diuxXoc", conv)) {
+            spec[k++] = conv; spec[k] = 0;
+            if (conv == 'd' || conv == 'i') std::snprintf(tmp, sizeof tmp, spec, (int)v);
+            else std::snprintf(tmp, sizeof tmp, spec, (unsigned)v);
+        } else if (conv == 'p') {
+            std::snprintf(tmp, sizeof tmp, "0x%08x", (unsigned)v);
+        } else {
+            tmp[0] = conv; tmp[1] = 0;
+        }
+        put(tmp);
+    }
+    while (o && (out[o - 1] == '\n' || out[o - 1] == '\r')) --o;
+    out[o] = 0;
+    log_printf("osreport: %s\n", out);
 }

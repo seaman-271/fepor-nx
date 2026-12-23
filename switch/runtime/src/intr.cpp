@@ -123,6 +123,9 @@ void intr_poll(fepor::Context* c) {
     const uint64_t now = now_ns();
     if (now - g_last_audio_pump >= kAudioPumpNs) {
         g_last_audio_pump = now;
+#ifdef __SWITCH__
+        g_guest_perf.sample(c->lr);
+#endif
         m.hw.pump_audio(m.ram.data());
     }
     if ((c->msr & kMsrEe) == 0) return;

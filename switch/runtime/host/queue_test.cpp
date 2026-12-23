@@ -5,14 +5,22 @@
 // rectangles) and the final counts. No deko3d and no GPU are involved.
 // Usage: fepor-queue-test [--iso PATH] [--card PATH] [--seconds N]
 #include <pthread.h>
+#include <signal.h>
+#include <sys/syscall.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <chrono>
+#include <array>
 #include <cstdio>
+#include <filesystem>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <thread>
@@ -22,6 +30,7 @@
 #include "fepor/dispatch.h"
 #include "fepor/rt.h"
 #include "frame_queue.h"
+#include "tev_spec.h"
 
 // Provided by the Clang profile runtime in PGO training builds only
 // (tools/pgo_train.sh); null in normal builds.
@@ -206,6 +215,68 @@ float fb_factor(uint32_t f, float sr, float sg, float sb, float sa, float dr, fl
     return 1.0f;
 }
 
+// FEPOR_DLG=lo:hi (FB present index): log every 2D draw's guest box and texture,
+// and write each distinct CI texture snapshot to /tmp/fepor_tex_<w>x<h>_<n>.ppm.
+int g_dlg_lo = -1, g_dlg_hi = -1;
+// Every local clip rectangle of 2D draws once, with the frame it first appears in.
+void clip_draw(const Event& ev) {
+    if (!ev.state || ev.state->perspective) return;
+    const GxRenderState& st = *ev.state;
+    if (st.scissor[0] <= 0 && st.scissor[0] + st.scissor[2] >= 608) return;
+    static std::set<std::array<int, 5>> clips;
+    if (clips.insert({st.wide2d, st.scissor[0], st.scissor[1], st.scissor[2], st.scissor[3]}).second)
+        std::fprintf(stderr, "clip p%d wide %d: %d %d %d %d\n", g_fb_present, st.wide2d, st.scissor[0], st.scissor[1],
+                     st.scissor[2], st.scissor[3]);
+}
+
+void dlg_draw(const Event& ev) {
+    if (g_fb_present < g_dlg_lo || g_fb_present > g_dlg_hi || !ev.state || ev.verts.empty()) return;
+    const GxRenderState& st = *ev.state;
+    if (st.perspective) return;
+    float l = 1e9f, r = -1e9f, t = 1e9f, b = -1e9f;
+    for (const GxVertex& v : ev.verts) {
+        if (!(v.pos[3] > 0)) return;
+        const float x = st.viewport[0] + (0.5f + 0.5f * v.pos[0] / v.pos[3]) * st.viewport[2];
+        const float y = st.viewport[1] + (0.5f - 0.5f * v.pos[1] / v.pos[3]) * st.viewport[3];
+        l = std::min(l, x); r = std::max(r, x); t = std::min(t, y); b = std::max(b, y);
+    }
+    int m = -1;
+    for (int k = 0; k < 8; k++) if ((ev.used_tex >> k) & 1) { m = k; break; }
+    const GxTextureDesc* td = m >= 0 ? &st.textures[m] : nullptr;
+    std::fprintf(stderr, "dlg p%d prim %d n %zu stg %u box %.4f %.4f %.4f %.4f tex %d fmt %d %ux%u uv %.3f,%.3f-%.3f,%.3f col %.2f %.2f %.2f %.2f sc %d %d %d %d vp %.1f %.1f %.1f %.1f\n",
+        g_fb_present, (int)ev.prim, ev.verts.size(), st.num_tev_stages, l, r, t, b, m,
+        td ? (int)td->format : -1, td ? td->width : 0, td ? td->height : 0,
+        ev.verts[0].uv[0][0], ev.verts[0].uv[0][1], ev.verts[ev.verts.size() > 2 ? 2 : 0].uv[0][0], ev.verts[ev.verts.size() > 2 ? 2 : 0].uv[0][1],
+        ev.verts[0].col[0][0], ev.verts[0].col[0][1], ev.verts[0].col[0][2], ev.verts[0].col[0][3],
+        st.scissor[0], st.scissor[1], st.scissor[2], st.scissor[3], st.viewport[0], st.viewport[1], st.viewport[2], st.viewport[3]);
+    if (std::getenv("FEPOR_DLG_STATE")) {
+        uint32_t sum = 0, n = 0;
+        if (m >= 0 && ev.snap[m]) for (size_t i = 0; i < ev.snap[m]->rgba.size(); i += 4) { sum += ev.snap[m]->rgba[i]; n++; }
+        std::fprintf(stderr, "    blend %06x alpha %06x z %06x const %06x tex addr %08x efb %d mean %.1f konst %d %d %d %d\n", st.blend_mode,
+                     st.alpha_compare, st.z_mode, st.constant_alpha, td ? td->addr : 0, m >= 0 ? (int)ev.efb_tex[m] : -1,
+                     n ? sum / (double)n : -1.0, (int)st.konst[0][0], (int)st.konst[0][1], (int)st.konst[0][2], (int)st.konst[0][3]);
+        const auto& s0 = st.tev[0];
+        std::fprintf(stderr, "    stage0 color %06x alpha %06x\n", s0.color_env, s0.alpha_env);
+    }
+    if (td && m >= 0 && ev.snap[m] && !ev.snap[m]->tiled_i8 && td->format >= 8 && td->format <= 10) {
+        static std::set<uint64_t> seen;
+        const auto& sn = *ev.snap[m];
+        if (sn.w && sn.h && sn.rgba.size() >= (size_t)sn.w * sn.h * 4 && seen.insert(sn.uid).second && seen.size() < 400) {
+            char name[96];
+            std::snprintf(name, sizeof name, "/tmp/fepor_tex_%ux%u_%03zu.ppm", sn.w, sn.h, seen.size());
+            if (FILE* f = std::fopen(name, "wb")) {
+                std::fprintf(f, "P6\n%u %u\n255\n", sn.w * 2, sn.h);
+                for (uint32_t y = 0; y < sn.h; y++) {
+                    for (uint32_t x = 0; x < sn.w; x++) std::fwrite(&sn.rgba[(y * sn.w + x) * 4], 1, 3, f);
+                    for (uint32_t x = 0; x < sn.w; x++) { const uint8_t a = sn.rgba[(y * sn.w + x) * 4 + 3]; const uint8_t px[3] = {a, a, a}; std::fwrite(px, 1, 3, f); }
+                }
+                std::fclose(f);
+                std::fprintf(stderr, "dlg tex %s uid %llu\n", name, (unsigned long long)sn.uid);
+            }
+        }
+    }
+}
+
 void fb_draw(const Event& ev) {
     g_fb_draws++;
     if (ev.verts.size() < 3) return;
@@ -283,6 +354,7 @@ struct AudioCount final : AudioSink {
 };
 
 struct Counts {
+    uint64_t same_state = 0;
     uint64_t events = 0, draws = 0, verts = 0, copies = 0, clears = 0, presents = 0, finishes = 0;
     uint64_t snap_refs = 0, efb_refs = 0, snap_bytes = 0;
     uint64_t bad = 0;
@@ -294,18 +366,41 @@ void bad(Counts& c, const char* what, uint64_t a = 0, uint64_t b = 0) {
     c.bad++;
 }
 
+// FEPOR_PROF=first:last game frames, FEPOR_PROF_OUT=file: time-based PC
+// samples of the guest host thread (SIGPROF every 0.5 ms), offsets from the
+// image start, one per line. PC only; replaces perf where it is missing.
+extern "C" char __executable_start;
+constexpr uint32_t kProfDepth = 8;  // PC + return addresses from the frame-pointer chain
+std::atomic<uint32_t> g_prof_n{0};
+uintptr_t g_prof_pc[(1u << 20) * kProfDepth];
+void prof_handler(int, siginfo_t*, void* uc) {
+    const uint32_t i = g_prof_n.fetch_add(1, std::memory_order_relaxed);
+#if defined(__x86_64__)
+    if (i >= (1u << 20)) return;
+    const auto& g = ((ucontext_t*)uc)->uc_mcontext.gregs;
+    uintptr_t* out = g_prof_pc + (size_t)i * kProfDepth;
+    out[0] = (uintptr_t)g[REG_RIP];
+    uintptr_t fp = (uintptr_t)g[REG_RBP];
+    const uintptr_t sp = (uintptr_t)g[REG_RSP];
+    for (uint32_t d = 1; d < kProfDepth; d++) {
+        if (fp < sp || fp > sp + (1u << 20) || (fp & 7)) { out[d] = 0; continue; }
+        const uintptr_t* frame = (const uintptr_t*)fp;
+        out[d] = frame[1];
+        const uintptr_t next = frame[0];
+        if (next <= fp) { for (uint32_t e = d + 1; e < kProfDepth; e++) out[e] = 0; break; }
+        fp = next;
+    }
+#endif
+}
+
+uint32_t reboot() {
+    uint32_t entry = 0;
+    std::string err;
+    return reboot_machine(machine(), g_disc, &entry, &err) ? entry : 0;
+}
+
 void* guest_thread(void* arg) {
-    const uint32_t entry = *(const uint32_t*)arg;
-    fepor::HostFn start = abi_find_function(entry);
-    auto ctx = std::make_unique<fepor::Context>();
-    *ctx = {};
-    ctx->ram = machine().ram_ptr();
-    ctx->spr[287] = 0x00083214u;
-    fepor::Context* raw = ctx.get();
-    sched_init(raw);
-    hle_run(start, raw);
-    if (sched_unwinding()) sched_serve_boot();
-    std::fprintf(stderr, "queue: guest entry returned\n");
+    guest_run(*(const uint32_t*)arg, reboot);
     return nullptr;
 }
 
@@ -329,10 +424,14 @@ int main(int argc, char** argv) {
     }
     if (card != "none") {
         MemCard mc;
-        if (mc.open(card, 16, &err)) m.hw.insert_card(0, std::move(mc));
+        const bool folder = std::filesystem::is_directory(card);
+        if (folder ? mc.open_folder(card, "GFEE", &err) : mc.open(card, 16, &err)) m.hw.insert_card(0, std::move(mc));
         else std::fprintf(stderr, "queue: card %s: %s\n", card.c_str(), err.c_str());
     }
     g_fb_on = std::getenv("FEPOR_UI_FB") != nullptr;
+    if (const char* d = std::getenv("FEPOR_DLG")) std::sscanf(d, "%d:%d", &g_dlg_lo, &g_dlg_hi);
+    // FEPOR_GPU_MAP=1: take the Switch renderer's GPU map/batching path in the decoder (profiling parity).
+    if (std::getenv("FEPOR_GPU_MAP")) fepor::rt::gpuMapEnabled.store(true);
     auto q = std::make_shared<FrameQueue>();
     m.hw.set_sink(make_frame_sink(q));
     AudioCount audio;
@@ -351,12 +450,72 @@ int main(int argc, char** argv) {
         return 2;
     }
     pthread_detach(th);
+    if (const char* pr = std::getenv("FEPOR_PROF")) {
+        unsigned a = 0, b = 0;
+        std::sscanf(pr, "%u:%u", &a, &b);
+        struct sigaction sa{};
+        sa.sa_sigaction = prof_handler;
+        sa.sa_flags = SA_SIGINFO | SA_RESTART;
+        sigaction(SIGPROF, &sa, nullptr);
+        std::thread([th, a, b] {
+            // FEPOR_PROF_TID: sample another thread of this process (Linux tid) instead of the guest.
+            const char* want = std::getenv("FEPOR_PROF_THREAD");  // thread name, e.g. "gx worker"
+            pid_t tid = 0;
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::microseconds(500));
+                const uint64_t f = g_stats.game_frames;
+                if (f >= b) break;
+                if (f < a) continue;
+                if (want && !tid) {
+                    for (int t = getpid(); t < getpid() + 4096 && !tid; t++) {
+                        char path[64], comm[32] = {};
+                        std::snprintf(path, sizeof path, "/proc/self/task/%d/comm", t);
+                        if (FILE* fc = std::fopen(path, "r")) {
+                            if (std::fgets(comm, sizeof comm, fc) && std::strncmp(comm, want, std::strlen(want)) == 0) tid = t;
+                            std::fclose(fc);
+                        }
+                    }
+                    if (!tid) continue;
+                    std::fprintf(stderr, "queue: prof thread %s = %d\n", want, (int)tid);
+                }
+                if (tid) syscall(SYS_tgkill, getpid(), tid, SIGPROF);
+                else pthread_kill(th, SIGPROF);
+            }
+            const char* out = std::getenv("FEPOR_PROF_OUT");
+            if (FILE* fo = std::fopen(out ? out : "prof.txt", "w")) {
+                const uint32_t n = std::min<uint32_t>(g_prof_n.load(), 1u << 20);
+                const uintptr_t base = (uintptr_t)&__executable_start;
+                for (uint32_t i = 0; i < n; i++) {
+                    for (uint32_t d = 0; d < kProfDepth; d++) {
+                        const uintptr_t pc = g_prof_pc[(size_t)i * kProfDepth + d];
+                        std::fprintf(fo, d ? " %lx" : "%lx", (unsigned long)(pc > base ? pc - base : 0));
+                    }
+                    std::fputc('\n', fo);
+                }
+                std::fclose(fo);
+                std::fprintf(stderr, "queue: prof wrote %u samples\n", n);
+            }
+        }).detach();
+    }
 
     std::atomic<bool> done{false};
     Counts c;
     const bool tev_hist_on = std::getenv("FEPOR_TEV_HIST") != nullptr;
     std::unordered_map<uint64_t, TevEntry> tev_hist;
     uint64_t tev_multi = 0;
+    // V13: EFB pixel format / write mask / dst-alpha histogram (FEPOR_PE_HIST).
+    const bool pe_hist_on = std::getenv("FEPOR_PE_HIST") != nullptr;
+    std::map<std::string, uint64_t> pe_hist;
+    // V19: TEV specialisation keys of the draws the renderer sends to a generic
+    // shader (FEPOR_SPEC_OUT=file; merged with the file's existing lines).
+    const char* spec_out = std::getenv("FEPOR_SPEC_OUT");
+    std::map<std::string, uint64_t> spec_keys;
+    // V22: texture footprint of battle-like frames (many draws, no multi-stage):
+    // screen pixels per (format, game mips, minification) (FEPOR_TEX_HIST).
+    const bool tex_hist_on = std::getenv("FEPOR_TEX_HIST") != nullptr;
+    std::map<std::string, double> tex_frame, tex_battle;
+    double tex_frame_px = 0, tex_battle_px = 0;
+    uint64_t tex_frame_draws = 0, tex_frame_multi = 0, tex_battle_frames = 0;
     std::thread consumer([&] {
         std::vector<Event> batch;
         batch.reserve(512);
@@ -371,15 +530,110 @@ int main(int argc, char** argv) {
                 c.events++;
                 if (g_fb_on) {
                     if (ev.kind == EventKind::Clear && ev.clear_color) fb_clear(ev.rgba[0], ev.rgba[1], ev.rgba[2]);
-                    else if (ev.kind == EventKind::Draw) fb_draw(ev);
+                    else if (ev.kind == EventKind::Draw) { dlg_draw(ev); fb_draw(ev); }
                     else if (ev.kind == EventKind::Present) fb_flush_ppm();
+                } else if (g_dlg_lo >= 0) {  // the draw list alone, at full speed
+                    if (ev.kind == EventKind::Draw) { clip_draw(ev); dlg_draw(ev); }
+                    else if (ev.kind == EventKind::Present) g_fb_present++;
+                }
+                if (tex_hist_on && ev.kind == EventKind::Present) {
+                    {
+                        static std::map<std::string, uint64_t> fr;
+                        static uint64_t nfr = 0;
+                        char kk[64];
+                        std::snprintf(kk, sizeof kk, "draws %5llu multi %3llu", (unsigned long long)(tex_frame_draws / 500 * 500),
+                                      (unsigned long long)(tex_frame_multi > 20 ? 21 : tex_frame_multi));
+                        fr[kk]++;
+                        if (++nfr % 5000 == 0)
+                            for (const auto& [k, n] : fr) std::fprintf(stderr, "tex-frames: %8llu %s\n", (unsigned long long)n, k.c_str());
+                    }
+                    if (tex_frame_draws > 800 && tex_frame_multi == 0) {
+                        tex_battle_frames++;
+                        tex_battle_px += tex_frame_px;
+                        for (const auto& [k, a] : tex_frame) tex_battle[k] += a;
+                    }
+                    tex_frame.clear();
+                    tex_frame_px = 0;
+                    tex_frame_draws = tex_frame_multi = 0;
                 }
                 if (ev.kind == EventKind::Draw) {
                     c.draws++;
-                    c.verts += ev.verts.size();
+                    c.verts += ev.map ? ev.map->count : ev.verts.size();
                     if (std::getenv("FEPOR_UI_LOG")) dump_ui(ev);
                     const GxRenderState& st = *ev.state;
+                    // The renderer derives per-state work once per serial.
+                    {
+                        static GxRenderState prev;
+                        static bool has = false;
+                        if (has && prev.serial == st.serial) {
+                            c.same_state++;
+                            if (std::memcmp(&prev, &st, sizeof st) != 0) bad(c, "state serial reused", st.serial, 0);
+                        } else {
+                            std::memcpy((void*)&prev, &st, sizeof st);
+                            has = true;
+                        }
+                    }
                     const int stages = (int)(st.num_tev_stages > 16 ? 16 : st.num_tev_stages);
+                    if (pe_hist_on) {
+                        const uint32_t bm = st.blend_mode;
+                        const uint32_t sf = (bm >> 8) & 7, df = (bm >> 5) & 7;
+                        const bool dsta = (bm & 1) && (sf >= 6 || df >= 6);
+                        char k[96];
+                        std::snprintf(k, sizeof k, "draw fmt %u zfmt %u cu %d au %d blend %d dstalpha %d",
+                                      st.pe_control & 7, (st.pe_control >> 3) & 7, st.color_update, st.alpha_update,
+                                      (int)(bm & 1), (int)dsta);
+                        pe_hist[k]++;
+                    }
+                    if (spec_out && fepor_spec::spec_candidate(st)) {
+                        fepor_spec::Key key;
+                        fepor_spec::make_key(st, ev.used_tex, ev.efb_tex, key);
+                        std::string t;
+                        char w[16];
+                        for (uint32_t i = 0; i < key.n; i++) {
+                            std::snprintf(w, sizeof w, i ? ".%x" : "%x", key.w[i]);
+                            t += w;
+                        }
+                        spec_keys[t]++;
+                    }
+                    if (tex_hist_on) {
+                        tex_frame_draws++;
+                        if (stages >= 2 && !fepor_spec::is_shadow_2stage(st)) tex_frame_multi++;
+                        const auto& t0 = st.tev[0];
+                        const uint32_t m = t0.texmap & 7, tc = t0.texcoord & 7;
+                        const fepor::rt::GxTextureDesc& td = st.textures[m];
+                        const bool tex = stages >= 1 && t0.tex_enable && ((ev.used_tex >> m) & 1) && td.width;
+                        auto tri = [&](const GxVertex& a, const GxVertex& b, const GxVertex& cc) {
+                            auto sx = [&](const GxVertex& v) { return st.viewport[0] + (v.pos[0] / v.pos[3] * 0.5f + 0.5f) * st.viewport[2]; };
+                            auto sy = [&](const GxVertex& v) { return st.viewport[1] + (0.5f - 0.5f * v.pos[1] / v.pos[3]) * st.viewport[3]; };
+                            if (a.pos[3] <= 0 || b.pos[3] <= 0 || cc.pos[3] <= 0) return;
+                            const double area = 0.5 * std::fabs((sx(b) - sx(a)) * (sy(cc) - sy(a)) - (sx(cc) - sx(a)) * (sy(b) - sy(a)));
+                            if (!(area > 0) || area > 1e6) return;
+                            std::string k;
+                            double ratio = 0;
+                            if (tex) {
+                                auto u = [&](const GxVertex& v) { return v.uv[tc][0] / v.uv[tc][2] * td.uv_s * td.width; };
+                                auto w = [&](const GxVertex& v) { return v.uv[tc][1] / v.uv[tc][2] * td.uv_t * td.height; };
+                                const double ta = 0.5 * std::fabs((u(b) - u(a)) * (w(cc) - w(a)) - (u(cc) - u(a)) * (w(b) - w(a)));
+                                ratio = ta / area;  // texels per guest pixel (area)
+                            }
+                            // guest pixels -> 720p EFB pixels: x2.04 area
+                            const char* band = !tex ? "none" : ratio < 2.5 ? "<=1.6x" : ratio < 16 ? "1.6-4x" : ">4x";
+                            char kb[96];
+                            std::snprintf(kb, sizeof kb, "fmt %2u mips %u %4ux%-4u %s", tex ? td.format : 99u,
+                                          tex ? (unsigned)(td.mip_mode != 0 && td.max_lod >= 16) : 0u,
+                                          tex ? td.width : 0u, tex ? td.height : 0u, band);
+                            k = kb;
+                            tex_frame[k] += area;
+                            tex_frame_px += area;
+                        };
+                        const auto& v = ev.verts;
+                        const size_t n = v.size();
+                        using fepor::rt::GxPrim;
+                        if (ev.prim == GxPrim::Triangles) for (size_t i = 0; i + 2 < n; i += 3) tri(v[i], v[i + 1], v[i + 2]);
+                        else if (ev.prim == GxPrim::TriangleStrip) for (size_t i = 0; i + 2 < n; i++) tri(v[i], v[i + 1], v[i + 2]);
+                        else if (ev.prim == GxPrim::TriangleFan) for (size_t i = 1; i + 1 < n; i++) tri(v[0], v[i], v[i + 1]);
+                        else if (ev.prim == GxPrim::Quads) for (size_t i = 0; i + 3 < n; i += 4) { tri(v[i], v[i + 1], v[i + 2]); tri(v[i], v[i + 2], v[i + 3]); }
+                    }
                     if (stages > c.max_stages) c.max_stages = stages;
                     if (tev_hist_on && stages >= 2) {
                         tev_multi++;
@@ -433,8 +687,14 @@ int main(int argc, char** argv) {
                         else
                             c.snap_bytes += s->rgba.size();
                     }
-                    if (ev.verts.empty()) bad(c, "empty draw");
+                    if (ev.verts.empty() && !ev.map) bad(c, "empty draw");
                 } else if (ev.kind == EventKind::Copy) {
+                    if (pe_hist_on) {
+                        char k[96];
+                        std::snprintf(k, sizeof k, "copy fmt %u copyfmt %u xfb %d", ev.pe_control & 7,
+                                      (unsigned)ev.format, 0);
+                        pe_hist[k]++;
+                    }
                     c.copies++;
                     if (ev.copy_id <= 0 || ev.w == 0 || ev.h == 0 || ev.x + ev.w > 640 || ev.y + ev.h > 528)
                         bad(c, "bad copy", ev.copy_id, ev.w);
@@ -472,12 +732,62 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "queue: t=%llus frames=%llu gx draws=%llu copies=%llu copy fp miss=%llu\n",
                              (unsigned long long)(ms / 1000), (unsigned long long)g_stats.game_frames,
                              (unsigned long long)gx0.draws, (unsigned long long)gx0.copies, (unsigned long long)fp_misses);
+                static const char* peek = std::getenv("FEPOR_PEEK");  // hex address:length, printed every 2 s
+                unsigned at = 0, len = 0;
+                if (peek && std::sscanf(peek, "%x:%u", &at, &len) == 2) {
+                    std::fprintf(stderr, "peek");
+                    for (unsigned i = 0; i < len; i++) std::fprintf(stderr, " %02x", m.ram[(at & 0x3FFFFFFF) + i]);
+                    std::fprintf(stderr, "\n");
+                }
             }
         }
         usleep(50000);
     }
     q->stop();
     consumer.join();
+    if (tex_hist_on && tex_battle_frames) {
+        std::vector<std::pair<std::string, double>> v(tex_battle.begin(), tex_battle.end());
+        std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        std::fprintf(stderr, "tex-hist: %llu battle frames, %.0f guest px/frame (incl. overdraw)\n",
+                     (unsigned long long)tex_battle_frames, tex_battle_px / tex_battle_frames);
+        for (size_t i = 0; i < v.size() && i < 40; i++)
+            std::fprintf(stderr, "tex-hist: %9.0f px/frame %5.1f%%  %s\n", v[i].second / tex_battle_frames,
+                         100.0 * v[i].second / tex_battle_px, v[i].first.c_str());
+        std::map<std::string, double> agg;
+        for (const auto& [k, a] : tex_battle) {
+            char f[8]; unsigned fm, mp; char band[16];
+            unsigned w, h;
+            if (std::sscanf(k.c_str(), "fmt %u mips %u %ux%u %15s", &fm, &mp, &w, &h, band) == 5) {
+                std::snprintf(f, sizeof f, "%u", fm);
+                agg[std::string("fmt ") + f + " mips " + std::to_string(mp) + " " + band] += a;
+            }
+        }
+        std::vector<std::pair<std::string, double>> g(agg.begin(), agg.end());
+        std::sort(g.begin(), g.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        for (const auto& [k, a] : g)
+            std::fprintf(stderr, "tex-agg: %9.0f px/frame %5.1f%%  %s\n", a / tex_battle_frames, 100.0 * a / tex_battle_px, k.c_str());
+    }
+    if (spec_out) {
+        if (FILE* in = std::fopen(spec_out, "r")) {
+            char line[1024];
+            while (std::fgets(line, sizeof line, in)) {
+                char key[1000];
+                unsigned long long n = 0;
+                if (line[0] != '#' && std::sscanf(line, "%999s %llu", key, &n) >= 1) spec_keys[key] += n;
+            }
+            std::fclose(in);
+        }
+        std::vector<std::pair<std::string, uint64_t>> v(spec_keys.begin(), spec_keys.end());
+        std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        if (FILE* out = std::fopen(spec_out, "w")) {
+            std::fprintf(out, "# V19 TEV specialisation keys (render/tev_spec.h), draws seen\n");
+            for (const auto& [k, n] : v) std::fprintf(out, "%s %llu\n", k.c_str(), (unsigned long long)n);
+            std::fclose(out);
+        }
+        std::fprintf(stderr, "queue: %zu specialisation keys written to %s\n", v.size(), spec_out);
+    }
+    if (pe_hist_on)
+        for (const auto& [k, n] : pe_hist) std::fprintf(stderr, "pe-hist: %8llu %s\n", (unsigned long long)n, k.c_str());
     if (tev_hist_on) {
         std::vector<std::pair<uint64_t, TevEntry>> v(tev_hist.begin(), tev_hist.end());
         std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.count > b.second.count; });
@@ -516,12 +826,11 @@ int main(int argc, char** argv) {
                  (unsigned long long)c.snap_refs, (unsigned long long)(c.snap_bytes >> 20),
                  (unsigned long long)c.efb_refs, c.max_stages, c.max_nuv, (unsigned long long)frames,
                  (unsigned long long)gx.draws, (unsigned long long)gx.copies);
-    std::fprintf(stderr, "queue: guest time: gx feed %llu ms, vertex decode %llu ms, sink %llu ms (snap %llu ms)\n",
-                 (unsigned long long)(g_guest_perf.gx_feed_ns.load() / 1000000ull),
-                 (unsigned long long)(g_guest_perf.decode_ns.load() / 1000000ull),
-                 (unsigned long long)(g_guest_perf.sink_ns.load() / 1000000ull),
-                 (unsigned long long)(g_guest_perf.snap_ns.load() / 1000000ull));
-    bool ok = c.bad == 0 && c.draws > 0 && c.presents > 0 && c.presents == frames && c.draws == gx.draws &&
+    std::fprintf(stderr, "queue: draws with the previous state %llu, gx feed %llu ms\n",
+                 (unsigned long long)c.same_state, (unsigned long long)(g_guest_perf.gx_feed_ns.load() / 1000000ull));
+    bool ok = c.bad == 0 && c.draws > 0 && c.presents > 0 && c.presents == frames &&
+              // Batching joins several game draws into one event.
+              (gpuMapEnabled.load() ? c.draws <= gx.draws : c.draws == gx.draws) &&
               c.copies + c.presents == gx.copies;
     if (c.bad) std::fprintf(stderr, "queue: %llu BAD events\n", (unsigned long long)c.bad);
     std::fprintf(stderr, "queue: %s\n", ok ? "ok" : "FAIL");

@@ -43,6 +43,9 @@ private:
     uint32_t src_rate_ = 32000;
     double cursor_ = 0.0;  // resampler position in frames from ring_pos_
 
+    // Audio thread only. Re-prime after a complete drain, never on a short push.
+    bool priming_ = true;
+    uint64_t prime_tick_ = 0;
     bool opened_ = false;
     bool failed_ = false;
     bool thread_started_ = false;

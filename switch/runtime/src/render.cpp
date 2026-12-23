@@ -402,6 +402,9 @@ private:
     std::string dump_dir_;
     bool dump_enabled_ = false;
     int dump_every_ = 1;
+    // FEPOR_DUMP_FROM: draw nothing before this frame (reaches a late scene fast).
+    uint64_t dump_from_ = std::getenv("FEPOR_DUMP_FROM") ? std::strtoull(std::getenv("FEPOR_DUMP_FROM"), nullptr, 10) : 0;
+    bool fog_enabled_ = !std::getenv("FEPOR_NO_FOG");
     uint64_t frame_ = 0;
     bool logged_first_ = false;
 };
@@ -476,6 +479,22 @@ TexView SoftwareRenderer::texture_image(const GxTextureDesc& d, const uint8_t* r
     return TexView{ins.first->second.data(), d.width, d.height};
 }
 
+// Same formula as apply_fog() in tools/embed_shaders.py.
+static void apply_fog(const GxFog& g, int px, float depth, float out[4]) {
+    float ze = g.c[3] > 0.5f ? g.a[0] * depth : g.a[0] / std::max(g.a[1] - depth, 1e-9f);
+    const float dx = (float)px + 0.5f - g.c[0];
+    ze *= std::sqrt(1.0f + g.b[3] * dx * dx);
+    float f = std::clamp(ze - g.a[2], 0.0f, 1.0f);
+    const int curve = (int)g.a[3];
+    if (curve > 3) {
+        if (curve > 5) f = 1.0f - f;
+        if (curve & 1) f *= f;
+        f = std::exp2(-8.0f * f);
+        if (curve < 6) f = 1.0f - f;
+    }
+    for (int k = 0; k < 3; k++) out[k] += (g.b[k] - out[k]) * f;
+}
+
 void SoftwareRenderer::raster_pixel(int px, int py, float depth, const float c0[4], const float c1[4],
                                     const float uv[8][3], const GxRenderState& s, const TexView tv[8]) {
     const size_t idx = (size_t)py * kEfbW + (size_t)px;
@@ -497,8 +516,10 @@ void SoftwareRenderer::raster_pixel(int px, int py, float depth, const float c0[
     }
     float out[4];
     if (!eval_tev(s, c0, c1, uv, tv, out)) return;
+    if (s.fog.on() && fog_enabled_) apply_fog(s.fog, px, depth, out);
     uint8_t* dst = &color_[idx * 4];
-    const uint32_t bm = s.blend_mode;
+    uint32_t bm = s.blend_mode;
+    if (bm & 0x800u) bm = (bm & ~0x7e0u) | 0x121u;  // V37: subtract ignores enable and factors
     if (bm & 1) {
         const float dcol[4] = {dst[0] / 255.0f, dst[1] / 255.0f, dst[2] / 255.0f, dst[3] / 255.0f};
         const uint32_t sf = (bm >> 8) & 7, df = (bm >> 5) & 7;
@@ -731,6 +752,7 @@ void SoftwareRenderer::draw_point(const Vertex& v, const GxRenderState& s, const
 }
 
 void SoftwareRenderer::on_draw(GxDrawCall& d, const uint8_t* ram, const GxTluts& tluts) {
+    if (frame_ < dump_from_) return;
     if (cache_bytes_ > kTexCacheLimit) clear_tex_cache();
     const GxRenderState& s = d.state;
     // Texture images are keyed by texmap; UV interpolation is keyed by texcoord.

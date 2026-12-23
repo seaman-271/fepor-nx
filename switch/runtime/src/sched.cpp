@@ -132,10 +132,16 @@ struct Thread {
     Fiber fiber{};
 };
 
+// Compare the five saved words directly. Raw guest byte order is sufficient.
+struct SavedWords {
+    uint32_t pc, sp, lr, cr, r3;
+    bool operator==(const SavedWords&) const = default;
+};
+
 struct ParkedEntry {
     uint32_t ctx;
     int id;
-    uint64_t fp;
+    SavedWords fp;
 };
 
 struct State {
@@ -161,43 +167,42 @@ State& state() {
 }
 
 /// The part of an OSContext a parked thread cannot change: PC, stack pointer, LR, CR and r3 as saved.
-uint64_t fingerprint(uint32_t ctx) {
-    const uint8_t* ram = machine().ram.data();
+inline SavedWords fingerprint(uint32_t ctx) {
     const uint32_t p = ctx & 0x3FFFFFFFu;
-    if (p > kRamSize - 0x1A0u) {
-        // Not a complete OSContext inside MEM1: never read past the RAM buffer.
-        return 0x9E3779B97F4A7C15ull ^ p;
-    }
-    auto rd = [ram, p](uint32_t off) {
-        uint32_t v;
-        std::memcpy(&v, ram + p + off, 4);
-        return (uint64_t)__builtin_bswap32(v);
-    };
-    uint64_t h = 0xcbf29ce484222325ull;
-    h = (h ^ rd(0x198)) * 0x100000001b3ull;
-    h = (h ^ rd(0x4)) * 0x100000001b3ull;
-    h = (h ^ rd(0x84)) * 0x100000001b3ull;
-    h = (h ^ rd(0x80)) * 0x100000001b3ull;
-    h = (h ^ rd(0xC)) * 0x100000001b3ull;
-    return h;
+    // Keys are only compared for the same address, including invalid contexts.
+    if (p > kRamSize - 0x1A0u) return {};
+    const uint8_t* q = machine().ram.data() + p;
+    SavedWords w;
+    std::memcpy(&w.pc, q + 0x198, 4);
+    std::memcpy(&w.sp, q + 4, 4);
+    std::memcpy(&w.lr, q + 0x84, 4);
+    std::memcpy(&w.cr, q + 0x80, 4);
+    std::memcpy(&w.r3, q + 0xC, 4);
+    return w;
+}
+
+// Parked contexts have unique keys and no ordering requirement.
+inline void parked_erase(State& s, size_t i) {
+    if (i + 1 != s.parked.size()) s.parked[i] = s.parked.back();
+    s.parked.pop_back();
 }
 
 inline void parked_remove(State& s, uint32_t ctx) {
     for (size_t i = 0; i < s.parked.size(); i++) {
         if (s.parked[i].ctx == ctx) {
-            s.parked.erase(s.parked.begin() + (ptrdiff_t)i);
+            parked_erase(s, i);
             return;
         }
     }
 }
 
-inline void parked_add(State& s, uint32_t ctx, int id, uint64_t fp) {
+inline void parked_add(State& s, uint32_t ctx, int id, const SavedWords& fp) {
     parked_remove(s, ctx);
     s.parked.push_back({ctx, id, fp});
 }
 
 /// Park `me` with its save token and enter `other`; returns when `me` runs again.
-void switch_to(State& s, int me, int other, const ParkToken& token, uint64_t fp) {
+void switch_to(State& s, int me, int other, const ParkToken& token, const SavedWords& fp) {
     Thread& mt = thr(s, me);
     Thread& ot = thr(s, other);
     // A fiber stack overflow would corrupt the heap silently; keep 64 KiB of
@@ -340,11 +345,10 @@ bool sched_irq_frame(int me, IrqFrame* out) {
 
 int sched_parked_at(uint32_t ctx) {
     State& s = state();
-    const uint64_t fp = fingerprint(ctx);
     for (size_t i = 0; i < s.parked.size(); i++) {
         if (s.parked[i].ctx != ctx) continue;
-        if (s.parked[i].fp == fp) return s.parked[i].id;
-        s.parked.erase(s.parked.begin() + (ptrdiff_t)i);  // the game rewrote the OSContext: drop the stale entry
+        if (s.parked[i].fp == fingerprint(ctx)) return s.parked[i].id;
+        parked_erase(s, i);  // the game rewrote the OSContext: drop the stale entry
         return -1;
     }
     return -1;
@@ -353,26 +357,16 @@ int sched_parked_at(uint32_t ctx) {
 bool sched_switch_to(int me, int other, ParkToken token) {
     g_stats.switches++;
     State& s = state();
-    const uint64_t fp = token.valid ? fingerprint(token.ctx) : 0;
+    const SavedWords fp = token.valid ? fingerprint(token.ctx) : SavedWords{};
     switch_to(s, me, other, token, fp);
     return true;
 }
 
 int sched_try_switch(int me, uint32_t target, ParkToken token) {
     State& s = state();
-    const uint64_t target_fp = fingerprint(target);
-    const uint64_t fp = token.valid ? fingerprint(token.ctx) : 0;
-    int other = -1;
-    for (size_t i = 0; i < s.parked.size(); i++) {
-        if (s.parked[i].ctx != target) continue;
-        if (s.parked[i].fp == target_fp) {
-            other = s.parked[i].id;
-        } else {
-            s.parked.erase(s.parked.begin() + (ptrdiff_t)i);  // the game rewrote the OSContext: drop the stale entry
-        }
-        break;
-    }
+    const int other = sched_parked_at(target);
     if (other < 0) return -1;
+    const SavedWords fp = token.valid ? fingerprint(token.ctx) : SavedWords{};
     g_stats.switches++;
     switch_to(s, me, other, token, fp);
     return other;
@@ -388,7 +382,7 @@ bool sched_spawn_and_switch(int me, ParkToken token, std::unique_ptr<fepor::Cont
     init_fiber(*t);
     s.threads.push_back(std::move(t));
     const int id = (int)s.threads.size() - 1;
-    const uint64_t fp = token.valid ? fingerprint(token.ctx) : 0;
+    const SavedWords fp = token.valid ? fingerprint(token.ctx) : SavedWords{};
     switch_to(s, me, id, token, fp);
     return true;
 }

@@ -1,0 +1,28 @@
+# V19 TEV specialisation keys (render/tev_spec.h): draws seen in PC runs of the
+# new-game script (300 s) and an extended A-press script (600 s). One specialised
+# fepor.frag per line is built by tools/embed_shaders.py. Add spec-miss-v19 log
+# lines from the Switch here to cover more configurations.
+3c21.e4.8f8af.8f2f0.1 11093392
+3f21.e4.8f8af.8f2f0.1 7301567
+3f21.e4.8fffa.8f2f0.1 5047713
+3e21.e4.8f8af.8f2f0.1 2608448
+3c21.e4.8fffa.8ffd0.0 1006470
+3c02.e4.8f8af.8f2f0.1.cfff0.cfa00.213 939827
+3f21.e4.8fffa.8ffd0.0 189376
+3e21.e4.8fffa.8ffd0.0 71320
+3f21.e4.8f8af.8ffe0.1 16485
+3c21.d5e4.3af8aa.8f2f4.1 13224
+3f04.e4.f8e2.4f310.193.10f8e0.4f300.195.8f8c0.89f80.181.810ef.8fff0.180 1808
+3e21.e4.8fff8.8ffc0.181 1125
+3f21.e4.8248f.89ff0.181 1082
+3f21.e4.8248f.8f0f0.181 596
+3f21.e4.8afff.89ff0.1 498
+3c02.e4.8f8af.8f2f0.1.8f08f.cff80.13 1
+3c03.e4.8f8af.8f2f0.1.cfff0.cfa00.213.8f08f.cff80.25 1
+3f21.e4.8fa8f.8ffd0.201 1
+3c02.e4.8fffa.8ffd0.0.8f06f.8ff80.180 1
+3c02.e4.8f8af.8f2f0.1.8f06f.8ff80.180 1
+3c02.e4.8f8af.8f2f0.1.8fc40.8ff80.180 1
+3e02.e4.8f8af.8f2f0.1.8fc40.8ff80.180 1
+3c02.e4.8fffa.8ffd0.0.8fc40.8ff80.180 1
+3f21.e4.8f8af.8f2f0.201 1

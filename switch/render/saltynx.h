@@ -8,10 +8,12 @@
 namespace fepor_nx {
 
 // Start / stop the background publisher (renderer thread).
+// Call once before creating worker threads. False means SM restoration failed.
+bool saltynx_prepare();
 void saltynx_start();
 void saltynx_stop();
 
-// Record one presented frame with its guest picture size (renderer thread,
+// Record one presented frame with its scaled internal picture size (renderer thread,
 // after the frame is queued for display). It only takes a short lock and
 // never talks to the service.
 void saltynx_present(unsigned width, unsigned height);

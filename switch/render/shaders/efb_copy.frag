@@ -12,6 +12,7 @@ layout(std140, binding = 0) uniform CopyU
     ivec4 r; // .x, .y = EFB source corner; .z = 1 for RGB565 (force opaque alpha)
 } C;
 
+
 void main()
 {
     const ivec2 p = C.r.xy + ivec2(int(gl_FragCoord.x), int(gl_FragCoord.y));

@@ -6,8 +6,7 @@
 //   command 7: shared-memory handle, command 6: reserve a block (size in,
 //   offset out), command 0: end the session. The block is mapped once and then
 //   written directly; the service session is closed after attachment.
-// All SaltyNX fields we do not own (FPS lock, buffers, refresh rate) are left
-// as they are. Without SaltyNX the attach fails once, is logged, and retried
+// The SaltyNX fields we do not own (FPS lock, buffers) are left as they are. Without SaltyNX the attach fails once, is logged, and retried
 // once a second while the renderer runs.
 #include "saltynx.h"
 
@@ -75,6 +74,7 @@ Result g_fail_result = 0;
 // Present-side timing (under g_lock).
 uint64_t g_prev_tick = 0, g_window_tick = 0, g_frame_number = 0;
 uint32_t g_ticks[10] = {};
+uint64_t g_tick_sum = 0;
 unsigned g_tick_index = 0;
 uint32_t g_window_frames = 0;
 uint8_t g_fps = 0;
@@ -103,6 +103,7 @@ void reset_clock_locked() {
     g_prev_tick = g_window_tick = g_frame_number = 0;
     g_window_frames = 0;
     g_tick_index = 0;
+    g_tick_sum = 0;
     g_have_prev = false;
     std::memset(g_ticks, 0, sizeof g_ticks);
     g_fps = 0;
@@ -124,21 +125,6 @@ void report_failure(unsigned stage, const char* name, Result rc, uint64_t detail
     g_fail_result = rc;
     fepor::rt::log_printf("saltynx: %s failed: 0x%08x (%llu); retry every 1 s\n", name, (unsigned)rc,
                           (unsigned long long)detail);
-}
-
-// SaltyNX opens service sessions; if this process already holds its session
-// limit, release the service-manager session for the duration of the attach
-// and restore it afterwards.
-bool session_budget_full() {
-    uint64_t raw = 0;
-    Result rc = svcGetInfo(&raw, InfoType_ResourceLimit, CUR_PROCESS_HANDLE, 0);
-    if (R_FAILED(rc)) return false;
-    Handle limit = (Handle)raw;
-    s64 current = 0, maximum = 0;
-    Result a = svcGetResourceLimitCurrentValue(&current, limit, LimitableResource_Sessions);
-    Result b = svcGetResourceLimitLimitValue(&maximum, limit, LimitableResource_Sessions);
-    svcCloseHandle(limit);
-    return R_SUCCEEDED(a) && R_SUCCEEDED(b) && current >= maximum;
 }
 
 void close_session(Service* service) {
@@ -221,38 +207,47 @@ Result attach(const char*& fail_name, uint64_t& fail_detail, unsigned& fail_stag
     return 0;
 }
 
-void try_attach(uint64_t now, bool initial) {
+void try_attach(uint64_t now) {
     g_attempted = true;
     g_next_retry = now + kTickRate;
     const char* name = "";
     uint64_t detail = 0;
     unsigned stage = 0;
-    // Only the startup attach (renderer thread, before the guest starts) may
-    // close and reopen the process-wide sm: session. Retries run on the
-    // publisher thread and must not take sm: away from other threads.
-    const bool release_sm = initial && session_budget_full();
-    if (release_sm) smExit();
+    // Leave the process-wide service manager alone, including on retries.
     const Result rc = attach(name, detail, stage);
-    if (release_sm) {
-        const Result smrc = smInitialize();
-        if (R_FAILED(smrc)) fepor::rt::log_printf("saltynx: smInitialize restore failed: 0x%08x\n", (unsigned)smrc);
-    }
+    if (stage == 1 && rc == 0x10801 && g_fail_result != rc)
+        fepor::rt::log_printf("saltynx: session limit reached, overlay pending\n");
     if (R_FAILED(rc)) report_failure(stage, name, rc, detail);
 }
 
+// One short session per check, like attach(): the service allows only a few.
 void publish_step() {
     const uint64_t now = armGetSystemTick();
     if (g_block && read_magic() != kMagic) {
-        fepor::rt::log_printf("saltynx: shared block was cleared; reconnecting\n");
-        close_mapping();
-        g_attempted = false;
+        // SaltyNX can recreate the block at a different offset. Stop writing
+        // immediately, but retain the page while the replacement appears.
+        g_block = nullptr;
+        g_published = false;
+        g_next_retry = now + 2 * kTickRate;
+        fepor::rt::log_printf("saltynx: block reset, scanning mapped page\n");
     }
-    if (!g_block && (!g_attempted || now >= g_next_retry)) try_attach(now, false);
+    if (!g_block && g_mem.map_addr) {
+        auto* page = static_cast<volatile uint8_t*>(g_mem.map_addr);
+        g_block = find_block(page);
+        if (g_block) {
+            fepor::rt::log_printf("saltynx: recovered block at offset %u\n",
+                                  unsigned(g_block - page));
+        } else {
+            if (now < g_next_retry) return;
+            close_mapping();
+            g_attempted = false;
+        }
+    }
+    if (!g_block && (!g_attempted || now >= g_next_retry)) try_attach(now);
     if (!g_block) return;
 
     const uint8_t api = kApiEgl;
     put_bytes(offsetof(FpsBlock, api), &api, sizeof api);
-
     uint8_t fps;
     float avg;
     uint32_t ticks[10];
@@ -260,7 +255,7 @@ void publish_step() {
     uint16_t vp_w, vp_h;
     bool vp_valid;
     mutexLock(&g_lock);
-    const bool recent = g_have_prev && now >= g_prev_tick && now - g_prev_tick < kTickRate;
+    const bool recent = g_have_prev && armGetSystemTick() - g_prev_tick < kTickRate;
     fps = recent ? g_fps : 0;
     avg = recent ? g_fps_avg : 0;
     frames = g_frame_number;
@@ -286,7 +281,7 @@ void publish_step() {
     }
     put_bytes(offsetof(FpsBlock, viewport), viewports, sizeof viewports);
     __atomic_thread_fence(__ATOMIC_RELEASE);
-    const uint8_t active = frames != 0 ? 1 : 0;  // the overlay clears this byte; refresh it every step
+    const uint8_t active = recent ? 1 : 0;  // the overlay clears this byte; refresh it every step
     put_bytes(offsetof(FpsBlock, plugin_active), &active, sizeof active);
     if (active && !g_published) {
         g_published = true;
@@ -297,7 +292,7 @@ void publish_step() {
 void publisher_main(void*) {
     while (!__atomic_load_n(&g_stop, __ATOMIC_ACQUIRE)) {
         publish_step();
-        waitSingle(waiterForUEvent(&g_wake), kPublishNs);
+        waitSingle(waiterForUEvent(&g_wake), g_mem.map_addr ? kPublishNs : 1000000000ull);
     }
 }
 
@@ -308,13 +303,15 @@ void publish_timing_locked(uint64_t now) {
         g_have_prev = true;
     } else {
         const uint32_t delta = (uint32_t)(now - g_prev_tick);
-        if (g_ticks[0] == 0)
-            for (unsigned i = 0; i < 10; i++) g_ticks[i] = delta;
+        if (g_tick_sum == 0) {
+            for (auto& tick : g_ticks) tick = delta;
+            g_tick_sum = uint64_t(delta) * 10;
+        }
+        g_tick_sum -= g_ticks[g_tick_index];
+        g_tick_sum += delta;
         g_ticks[g_tick_index] = delta;
         g_tick_index = (g_tick_index + 1) % 10;
-        uint64_t total = 0;
-        for (unsigned i = 0; i < 10; i++) total += g_ticks[i];
-        if (total != 0) g_fps_avg = (float)(kTickRate * 10) / (float)total;
+        g_fps_avg = float(kTickRate * 10) / float(g_tick_sum);
         ++g_window_frames;
         if (now - g_window_tick >= kTickRate) {
             const uint64_t dt = now - g_window_tick;
@@ -331,17 +328,38 @@ void publish_timing_locked(uint64_t now) {
 
 }  // namespace
 
+bool saltynx_prepare() {
+    // The launcher may provide only one session. Retry once at boot while
+    // no port worker can be using the service manager. Never do this from
+    // the background publisher, and never change kernel resource limits.
+    if (g_running || g_block) return true;
+    const char* name = "";
+    uint64_t detail = 0;
+    unsigned stage = 0;
+    Result rc = attach(name, detail, stage);
+    if (stage == 1 && rc == 0x10801 && serviceIsActive(smGetServiceSession())) {
+        smExit();
+        stage = 0;
+        rc = attach(name, detail, stage);
+        const Result restore = smInitialize();
+        if (R_FAILED(restore)) {
+            close_mapping();
+            fepor::rt::log_printf("saltynx: service manager restore failed %08x\n", unsigned(restore));
+            return false;
+        }
+        fepor::rt::log_printf("saltynx: startup retry %08x, service manager restored\n", unsigned(rc));
+    }
+    if (R_FAILED(rc)) report_failure(stage, name, rc, detail);
+    return true;
+}
+
 void saltynx_start() {
     if (g_running) return;
     mutexInit(&g_lock);
     ueventCreate(&g_wake, true);
     __atomic_store_n(&g_stop, 0, __ATOMIC_RELEASE);
     g_attempted = false;
-    g_fail_stage = 0;
-    g_fail_result = 0;
-    // First attach here, before the guest starts: this keeps the failure log
-    // near the other boot lines.
-    try_attach(armGetSystemTick(), true);
+    if (!g_block) try_attach(armGetSystemTick());
     Result rc = threadCreate(&g_thread, publisher_main, nullptr, nullptr, 0x8000, 0x3B, -2);
     if (R_SUCCEEDED(rc)) {
         rc = threadStart(&g_thread);
@@ -391,8 +409,8 @@ void saltynx_present(unsigned width, unsigned height) {
     if (ok) {
         g_vp_w = (uint16_t)width;
         g_vp_h = (uint16_t)height;
-        g_vp_valid = true;
     }
+    g_vp_valid = ok;
     mutexUnlock(&g_lock);
 }
 

@@ -13,14 +13,68 @@
 
 #include "fepor/tex.h"
 
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
+#include <arm_acle.h>
+#define FEPOR_CRC_HASH 1
+#elif defined(__x86_64__) && defined(__SSE4_2__)
+#include <nmmintrin.h>
+#define FEPOR_CRC_HASH 1
+#else
+#define FEPOR_CRC_HASH 0
+#endif
+
 namespace fepor::rt {
 
 namespace {
+
+// A transparent palette key can carry bright pink RGB. Bilinear sampling
+// mixes those hidden colours before blending. Borrow RGB from a visible
+// neighbour, preserving every alpha value, including translucent pixels.
+static void clean_hidden_pink(uint8_t* p, unsigned w, unsigned h) {
+    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+        uint8_t* a=p+4*(y*w+x);
+        if (a[3] || a[0]<112 || a[2]<90 || a[0]<a[1]+45 || a[2]<a[1]+35) continue;
+        const uint8_t* best=nullptr;
+        for (unsigned j=y?y-1:0;j<h && j<=y+1;++j)
+            for (unsigned i=x?x-1:0;i<w && i<=x+1;++i) {
+                const uint8_t* b=p+4*(j*w+i);
+                if (b[3] && (!best || b[3]>best[3])) best=b;
+            }
+        if (best) std::memcpy(a,best,3);
+    }
+}
+
+// V40: the class-name panel of the level-up screen is one 152 x 56 picture drawn
+// twice, mirrored, so that both last solid columns (147) meet. Scaled up, the
+// pixel on that joint mixed in the transparent column 148 from both sides and
+// showed the background as a line. Repeat the last solid column once, where the
+// halves overlap, and give the transparent rest its colour.
+static void close_panel_joint(uint8_t* p) {
+    constexpr unsigned w=152,h=56,last=147;
+    bool solid=false;
+    for (unsigned y=0;y<h;++y) {
+        for (unsigned x=last+1;x<w;++x) if (p[4*(y*w+x)+3]) return;
+        solid|=p[4*(y*w+last)+3]==255;
+    }
+    if (!solid) return;
+    for (unsigned y=0;y<h;++y) for (unsigned x=last+1;x<w;++x) {
+        uint8_t* q=p+4*(y*w+x);
+        std::memcpy(q,p+4*(y*w+last),4);
+        if (x>last+1) q[3]=0;  // colour only: the black of these pixels darkened the joint
+    }
+}
 
 std::atomic<uint64_t> g_copy_fp_miss{0};
 constexpr size_t kRamLimit = kRamSize + kRamSlack;
 constexpr size_t kTexCacheLimit = 96u << 20;
 
+#if FEPOR_CRC_HASH
+#if defined(__aarch64__)
+inline uint32_t crc32c_u64(uint32_t c, uint64_t w) { return __crc32cd(c, w); }
+#else
+inline uint32_t crc32c_u64(uint32_t c, uint64_t w) { return (uint32_t)_mm_crc32_u64(c, w); }
+#endif
+#endif
 // Internal content hash for RAM fingerprints and the snapshot cache key: 8 bytes
 // per step instead of FNV-1a's one byte (the game rewrites big textures often).
 uint64_t hash_bytes(const uint8_t* d, size_t n) {
@@ -38,6 +92,40 @@ uint64_t hash_bytes(const uint8_t* d, size_t n) {
         for (; i < n; i++) h = (h ^ d[i]) * kP;
         return h;
     }
+#if FEPOR_CRC_HASH
+    // V26: four CRC32C lanes (one 8-byte crc32cx per cycle on the A57, against one
+    // 64-bit multiply per ~3 cycles before): textures are re-hashed every frame.
+    if (n >= 64) {
+        uint32_t c0 = ~0u ^ (uint32_t)(n * 0x9e3779b1u), c1 = ~0u ^ (uint32_t)(n * 0x85ebca6bu);
+        uint32_t c2 = ~0u ^ (uint32_t)(n * 0xc2b2ae35u), c3 = ~0u ^ (uint32_t)(n * 0x27d4eb2fu);
+        size_t i = 0;
+        for (; i + 32 <= n; i += 32) {
+            uint64_t w0, w1, w2, w3;
+            std::memcpy(&w0, d + i, 8);
+            std::memcpy(&w1, d + i + 8, 8);
+            std::memcpy(&w2, d + i + 16, 8);
+            std::memcpy(&w3, d + i + 24, 8);
+            c0 = crc32c_u64(c0, w0);
+            c1 = crc32c_u64(c1, w1);
+            c2 = crc32c_u64(c2, w2);
+            c3 = crc32c_u64(c3, w3);
+        }
+        uint64_t h = ((uint64_t)c1 << 32 | c0) ^ (((uint64_t)c3 << 32 | c2) * 0x9e3779b97f4a7c15ull);
+        for (; i + 8 <= n; i += 8) {
+            uint64_t w;
+            std::memcpy(&w, d + i, 8);
+            h = (h ^ w) * kP;
+            h ^= h >> 29;
+        }
+        for (; i < n; i++) h = (h ^ d[i]) * kP;
+        h ^= h >> 33;  // murmur3 fmix64
+        h *= 0xff51afd7ed558ccdull;
+        h ^= h >> 33;
+        h *= 0xc4ceb9fe1a85ec53ull;
+        h ^= h >> 33;
+        return h;
+    }
+#endif
     // Four independent 64-bit lanes hide the multiply latency on the small
     // in-order core; large texture hashes run about 3x faster than one chain.
     uint64_t a = 0xcbf29ce484222325ull ^ (uint64_t)n;
@@ -157,7 +245,6 @@ public:
 
     void on_draw(GxDrawCall& d, const uint8_t* ram, const GxTluts& tluts) override {
         if (q_->stopped()) return;
-        const uint64_t t_draw = fepor::rt::profile_ns();
         draw_seq_ += 1;
         sync_efb_epoch();
         if (cache_bytes_ > kTexCacheLimit) {
@@ -177,53 +264,9 @@ public:
         }
         const GxRenderState& s = *cur_state_;
         const uint32_t used = s.used_tex & 0xFFu;
-        static const bool dump_movie = std::getenv("FEPOR_DUMP_MOVIE") != nullptr;
-        if (dump_movie) {
-            static int dumped = 0;
-            int planes_i8 = 0;
-            for (int m = 0; m < 8; m++)
-                if ((used & (1u << m)) && s.textures[m].format == 1) planes_i8++;
-            if (planes_i8 >= 3 && dumped < 2) {
-                dumped++;
-                log_printf("movie draw: prim %d verts %zu stages %u used %02x\n", (int)d.prim, d.vertices.size(),
-                           (unsigned)s.num_tev_stages, used);
-                log_printf("  regs %02x %02x %02x %02x | %02x %02x %02x %02x | %02x %02x %02x %02x | %02x %02x %02x %02x\n",
-                           s.tev_regs[0][0], s.tev_regs[0][1], s.tev_regs[0][2], s.tev_regs[0][3], s.tev_regs[1][0],
-                           s.tev_regs[1][1], s.tev_regs[1][2], s.tev_regs[1][3], s.tev_regs[2][0], s.tev_regs[2][1],
-                           s.tev_regs[2][2], s.tev_regs[2][3], s.tev_regs[3][0], s.tev_regs[3][1], s.tev_regs[3][2],
-                           s.tev_regs[3][3]);
-                for (int k = 0; k < 4; k++)
-                    log_printf("  konst%d %d %d %d %d | swap %d%d%d%d %d%d%d%d %d%d%d%d %d%d%d%d\n", k,
-                               s.konst[k][0], s.konst[k][1], s.konst[k][2], s.konst[k][3], s.swaps[0][0],
-                               s.swaps[0][1], s.swaps[0][2], s.swaps[0][3], s.swaps[1][0], s.swaps[1][1],
-                               s.swaps[1][2], s.swaps[1][3], s.swaps[2][0], s.swaps[2][1], s.swaps[2][2],
-                               s.swaps[2][3], s.swaps[3][0], s.swaps[3][1], s.swaps[3][2], s.swaps[3][3]);
-                log_printf("  alpha_compare %08x blend %04x zmode %04x cull %d chan?\n", s.alpha_compare, s.blend_mode,
-                           s.z_mode, s.cull);
-                for (uint32_t n = 0; n < std::min<uint32_t>(s.num_tev_stages, 16); n++) {
-                    const GxTevStage& t = s.tev[n];
-                    log_printf("  st%u cen %08x aen %08x tex %d map %d coord %d chan %d kc %d ka %d\n", n, t.color_env,
-                               t.alpha_env, t.tex_enable, t.texmap, t.texcoord, t.chan, t.konst_color, t.konst_alpha);
-                }
-                for (int m = 0; m < 8; m++) {
-                    if (!(used & (1u << m))) continue;
-                    const GxTextureDesc& t = s.textures[m];
-                    log_printf("  tex%d %ux%u fmt %u addr %08x wrap %u/%u lin %u tlut %u/%u\n", m, t.width, t.height,
-                               t.format, t.addr, t.wrap_s, t.wrap_t, (t.mag_linear | t.min_linear) != 0,
-                               t.tlut_offset, t.tlut_format);
-                }
-                for (size_t i = 0; i < d.vertices.size() && i < 4; i++) {
-                    const GxVertex& v = d.vertices[i];
-                    log_printf("  v%zu pos %.3f %.3f %.3f %.3f c0 %.3f %.3f %.3f %.3f c1 %.3f %.3f %.3f %.3f uv0 %.4f %.4f %.3f uv1 %.4f %.4f %.3f uv2 %.4f %.4f %.3f\n",
-                               i, v.pos[0], v.pos[1], v.pos[2], v.pos[3], v.col[0][0], v.col[0][1], v.col[0][2],
-                               v.col[0][3], v.col[1][0], v.col[1][1], v.col[1][2], v.col[1][3], v.uv[0][0],
-                               v.uv[0][1], v.uv[0][2], v.uv[1][0], v.uv[1][1], v.uv[1][2], v.uv[2][0], v.uv[2][1],
-                               v.uv[2][2]);
-                }
-            }
-        }
         Event& ev = cur_;
         ev.kind = EventKind::Draw;
+        ev.map = std::move(d.map);
         ev.prim = d.prim;
         ev.state = cur_state_;
         ev.used_tex = used;
@@ -232,7 +275,6 @@ public:
         for (int m = 0; m < 8; m++) ev.efb_tex[m] = -1;
         for (int m = 0; m < 8; m++)
             if ((used & (1u << m)) != 0) resolve_map(m, s, ram, tluts, ev);
-        g_guest_perf.sink_ns.fetch_add(fepor::rt::profile_ns() - t_draw, std::memory_order_relaxed);
         q_->push_draw(std::move(ev), d.vertices);
     }
 
@@ -265,6 +307,7 @@ public:
             ev.w = w;
             ev.h = h;
             ev.format = c.format;
+            ev.pe_control = c.pe_control;
             EfbCopy t;
             t.addr = c.dest;
             t.width = c.half_scale ? w / 2 : w;
@@ -388,9 +431,12 @@ private:
     // The queue can hold 1024 events while the renderer holds up to 128 in its
     // current batch. The pool must be larger than that, or slots are missed
     // and snapshots fall back to a heap allocation per draw.
-    static constexpr size_t kStatePool = 1536;
+    static constexpr size_t kStatePool = 4608;  // V26: queue 4096 + renderer batch 128 + margin
     void update_state_snapshot(const GxRenderState& st) {
         cur_state_.reset();
+        // V40: stay in the first slots while the queue is short (see free_packet in gx.cpp).
+        if (state_pool_next_ >= 256 && state_pool_[0].use_count() == 1 && state_pool_[128].use_count() == 1)
+            state_pool_next_ = 0;
         for (size_t tries = 0; tries < 128; tries++) {
             const size_t k = state_pool_next_;
             state_pool_next_ = (state_pool_next_ + 1) % kStatePool;
@@ -402,6 +448,7 @@ private:
             }
             auto& sp = state_pool_[k];
             if (sp.use_count() == 1) {
+                std::atomic_thread_fence(std::memory_order_acquire);
                 *sp = st;
                 cur_state_ = sp;
                 return;
@@ -505,9 +552,7 @@ private:
                 efb_rebuild();
             }
         }
-        const uint64_t ts = fepor::rt::profile_ns();
         auto sn = snapshot(td, ram, tluts);
-        g_guest_perf.snap_ns.fetch_add(fepor::rt::profile_ns() - ts, std::memory_order_relaxed);
         ev.snap[m] = sn;
         store(-1, std::move(sn));
     }
@@ -633,10 +678,28 @@ private:
         auto snap = std::make_shared<TexSnap>();
         snap->w = d.width;
         snap->h = d.height;
-        snap->rgba.resize((size_t)d.width * d.height * 4);  // no zero fill (NoInitAlloc)
-        if (!snap->rgba.empty())
-            decode_texture_to(snap->rgba.data(), d.format, d.width, d.height, ram + a, size,
-                              indexed ? pal : nullptr, d.tlut_format);
+        // Keep the guest bytes immutable, but expand movie planes only
+        // when the renderer actually uploads them. Avoid an extra RGBA copy.
+#ifdef __SWITCH__
+        snap->tiled_i8 = d.format == 1 && ((d.width == 608 && d.height == 448) ||
+                                           (d.width == 304 && d.height == 224) ||
+                                           (d.width == 640 && d.height == 480) ||  // V40: story movies too
+                                           (d.width == 320 && d.height == 240));
+#endif
+        if (snap->tiled_i8) {
+            snap->rgba.assign(ram + a, ram + a + size);
+        } else {
+            snap->rgba.resize((size_t)d.width * d.height * 4);
+            if (!snap->rgba.empty())
+                decode_texture_to(snap->rgba.data(), d.format, d.width, d.height, ram + a, size,
+                                  indexed ? pal : nullptr, d.tlut_format);
+        }
+        if (!snap->tiled_i8 && d.width<=256 && d.height<=256 &&
+            (indexed || d.format==5 || d.format==6 || d.format==14) &&
+            snap->rgba.size()==size_t(d.width)*d.height*4)
+            clean_hidden_pink(snap->rgba.data(),d.width,d.height);
+        if (d.format==14 && d.width==152 && d.height==56 && snap->rgba.size()==152u*56*4)
+            close_panel_joint(snap->rgba.data());
         cache_bytes_ += snap->rgba.size();
         cache_.emplace(key, snap);
         if (sc) {
@@ -693,9 +756,17 @@ void FrameQueue::push(Event&& ev) {
         g_wait_ns.fetch_add(profile_ns() - t0, std::memory_order_relaxed);
     }
     if (stopped_.load(std::memory_order_acquire)) return;
+    if (ev.kind == EventKind::Present) ++queued_presents_;
+    if (count_ == 0) head_ = 0;  // V40: reuse the entries still in the cache
     ring_[(head_ + count_) % kMaxPending] = std::move(ev);
     count_ += 1;
-    enqueued_.fetch_add(1, std::memory_order_relaxed);
+    enqueued_.store(enqueued_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    // Wake on control events or a small draw batch, avoiding a wake per draw.
+    if (sleeping_) {
+        sleeping_ = false;
+        lk.unlock();
+        cv_.notify_one();
+    }
 }
 
 bool FrameQueue::take(std::vector<Event>& out) {
@@ -706,7 +777,15 @@ bool FrameQueue::take(std::vector<Event>& out) {
     const bool was_full = count_ >= kMaxPending;
     size_t n = 0;
     while (count_ != 0 && n < 128) {
-        out.push_back(std::move(ring_[head_]));
+        Event& front = ring_[head_];
+        if (front.kind == EventKind::Present) {
+            // Count completed frames, not draws. A single large scene can fill
+            // this ring by itself. Leave the newest two frames intact.
+            --queued_presents_;
+            front.omit_swap = queued_presents_ >= 2 && consecutive_omitted_ < 2;
+            consecutive_omitted_ = front.omit_swap ? consecutive_omitted_ + 1 : 0;
+        }
+        out.push_back(std::move(front));
         head_ = (head_ + 1) % kMaxPending;
         count_ -= 1;
         n += 1;
@@ -720,7 +799,7 @@ void FrameQueue::push_draw(Event&& ev, std::vector<GxVertex>& verts) {
     ev.verts.swap(verts);  // ev owns the decoded vertices; verts is empty
     std::unique_lock<std::mutex> lk(mu_);
     if (!free_.empty()) {
-        verts.swap(free_.back().verts);  // recycled buffer for the next decode
+        verts.swap(free_.back());  // recycled buffer for the next decode
         free_.pop_back();
     }
     if (stopped_.load(std::memory_order_acquire) || count_ >= kMaxPending) {
@@ -729,25 +808,44 @@ void FrameQueue::push_draw(Event&& ev, std::vector<GxVertex>& verts) {
         g_wait_ns.fetch_add(profile_ns() - t0, std::memory_order_relaxed);
     }
     if (stopped_.load(std::memory_order_acquire)) return;
+    if (count_ == 0) head_ = 0;  // V40: reuse the entries still in the cache
     ring_[(head_ + count_) % kMaxPending] = std::move(ev);
     count_ += 1;
-    enqueued_.fetch_add(1, std::memory_order_relaxed);
+    enqueued_.store(enqueued_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    // Wake on control events or a small draw batch, avoiding a wake per draw.
+    if (sleeping_ && count_ >= 16) {
+        sleeping_ = false;
+        lk.unlock();
+        cv_.notify_one();
+    }
 }
 
 void FrameQueue::recycle(std::vector<Event>& evs) {
-    std::lock_guard<std::mutex> lk(mu_);
+    // Release shared snapshots and map packets outside the producer lock.
     for (auto& e : evs) {
-        for (int m = 0; m < 8; m++) e.snap[m].reset();
-        e.state.reset();  // let FrameSink reuse the pooled state snapshot
-        if (free_.size() < kMaxPending) free_.push_back(std::move(e));
+        for (auto& snap : e.snap) snap.reset();
+        e.map.reset();
+        e.state.reset();
+    }
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (auto& e : evs) {
+            if (free_.size() == kMaxPending) break;
+            if (e.verts.capacity()) {
+                e.verts.clear();
+                free_.push_back(std::move(e.verts));
+            }
+        }
     }
     evs.clear();
 }
 
 void FrameQueue::wait(int timeout_ms) {
     std::unique_lock<std::mutex> lk(mu_);
+    sleeping_ = true;
     cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms),
                  [&] { return count_ != 0 || stopped_.load(std::memory_order_acquire); });
+    sleeping_ = false;
 }
 
 void FrameQueue::stop() {

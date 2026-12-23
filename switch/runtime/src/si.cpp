@@ -257,6 +257,28 @@ struct Si::Impl {
     uint32_t sr = 0;
     PadState pad;
     PadState live_pad;
+    // At most one pending tap per axis, protected by pad_mu. New direction
+    // wins on reversal. Held buttons still use the game's repeat timing.
+    uint16_t tap = 0, last_dirs = 0;
+    static constexpr uint16_t horizontal = button::LEFT | button::RIGHT;
+    static constexpr uint16_t vertical = button::UP | button::DOWN;
+    static constexpr uint16_t dirs = horizontal | vertical;
+    void update_live(const PadState& next) {
+        const uint16_t down = next.buttons & ~live_pad.buttons & dirs;
+        if (down & horizontal) tap &= ~horizontal;
+        if (down & vertical) tap &= ~vertical;
+        tap |= down;
+        live_pad = next;
+    }
+    void sample_live() {
+        pad = live_pad;
+        // A release and re-press between two SI reads needs one neutral
+        // sample before the new edge. Never repeat a continuously held key.
+        const uint16_t gap = tap & last_dirs;
+        pad.buttons = (pad.buttons | tap) & ~gap;
+        last_dirs = pad.buttons & dirs;
+        tap = gap;
+    }
     mutable std::mutex pad_mu;  // live_pad: written by the front end thread, read at retrace
     std::vector<Press> script;
     FILE* record = nullptr;
@@ -296,7 +318,7 @@ struct Si::Impl {
         frame = frame_no;
         {
             std::lock_guard<std::mutex> lk(pad_mu);
-            pad = live_pad;
+            sample_live();
         }
         if (!script.empty()) {
             const uint64_t when = pad_frame_clock ? g_stats.game_frames : frame;
@@ -319,12 +341,6 @@ struct Si::Impl {
             }
         }
         if ((poll & POLL_EN0) != 0) {
-            if (!has_last || !same_pad(last_pad, pad)) {
-                log_printf("si poll: frame %llu buttons %04x\n", (unsigned long long)frame,
-                           (unsigned)pad.buttons);
-                last_pad = pad;
-                has_last = true;
-            }
             uint32_t hi = 0, lo = 0;
             pad_words(pad, hi, lo);
             regs[(C0_IN_H / 4)] = hi;
@@ -437,7 +453,7 @@ Si::~Si() = default;
 
 void Si::set_pad(const PadState& p) {
     std::lock_guard<std::mutex> lk(impl_->pad_mu);
-    impl_->live_pad = p;
+    impl_->update_live(p);
 }
 
 void Si::retrace(uint64_t frame) {

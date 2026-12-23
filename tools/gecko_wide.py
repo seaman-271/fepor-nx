@@ -87,7 +87,7 @@ GECKO = """
 0436C004 44350000
 """.strip().splitlines()
 
-# The user's code also has two string writes. Keep them as (address, data) in order.
+# The code also has two string writes. Keep them as (address, data) in order.
 STRINGS = [
     (0x80003C00, bytes.fromhex(
         "C062B4A0 C082B4A4 481FEF34 A87F000C 28030260 4082000C 3800FFA8 3860032C "
