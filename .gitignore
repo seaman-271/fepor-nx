@@ -26,3 +26,8 @@ sd-card/
 *.log
 *.profdata
 *.profraw
+
+# Web installer: made by web/tools/build_kit.mjs
+web/kit/
+_site/
+__pycache__/

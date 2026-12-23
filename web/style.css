@@ -1,0 +1,95 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+:root {
+  --ground: #eef0f5;
+  --panel: #fbfbfd;
+  --ink: #1a2238;
+  --soft: #55607a80;
+  --muted: #525d76;
+  --line: #cdd3e0;
+  --accent: #24407f;
+  --on-accent: #ffffff;
+  --gold: #b9852a;
+  --bad: #a3322b;
+  --tile: #dce1ec;
+  font: 17px/1.55 system-ui, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #0f1628;
+    --panel: #182138;
+    --ink: #e6e9f2;
+    --soft: #9aa8c880;
+    --muted: #a5b0ca;
+    --line: #2f3b5a;
+    --accent: #9bb8f5;
+    --on-accent: #101a33;
+    --gold: #dcab55;
+    --bad: #f08b80;
+    --tile: #28344f;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--ground); color: var(--ink); }
+header, main, footer { max-width: 46rem; margin: 0 auto; padding: 0 1.25rem; }
+header { display: flex; gap: 1.1rem; align-items: flex-start; padding-top: 2.5rem; padding-bottom: 1rem; }
+header img { border-radius: 10px; flex: none; }
+header p { margin: .4rem 0 0; color: var(--muted); }
+h1, h2 { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; line-height: 1.2; text-wrap: balance; }
+h1 { font-size: 2rem; margin: 0; }
+h2 { font-size: 1.35rem; margin: 0 0 .5rem; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1.4rem 1.5rem; margin: 1.1rem 0; }
+section > p { margin: .5rem 0 1rem; }
+section > :last-child { margin-bottom: 0; }
+a { color: var(--accent); }
+code, kbd, pre { font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; font-size: .88em; }
+kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: .05em .4em; }
+ul { padding-left: 1.2rem; }
+li { margin: .3rem 0; }
+
+button, .button {
+  font: inherit; font-weight: 600; display: inline-block; cursor: pointer; white-space: nowrap;
+  border: 1px solid var(--accent); border-radius: 7px; padding: .5rem 1.1rem;
+  background: var(--accent); color: var(--on-accent);
+}
+button.quiet { background: transparent; color: var(--accent); }
+button:hover:not(:disabled), .drop:hover .button { filter: brightness(1.1); }
+button:disabled { cursor: not-allowed; background: transparent; border-color: var(--line); color: var(--muted); }
+:focus-visible, .drop:focus-within { outline: 3px solid var(--gold); outline-offset: 2px; }
+select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .3rem .5rem; }
+.row { display: flex; flex-wrap: wrap; gap: .7rem; align-items: center; }
+.jobs { margin-left: auto; color: var(--muted); }
+.hint { color: var(--muted); font-size: .9rem; margin: .5rem 0 0; }
+
+.drop { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; padding: 1.1rem; border: 2px dashed var(--soft); border-radius: 8px; cursor: pointer; }
+.drop.over { border-color: var(--accent); background: var(--tile); }
+.drop input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+#discState { overflow-wrap: anywhere; min-width: 0; }
+.good { color: var(--accent); font-weight: 600; }
+.bad { color: var(--bad); font-weight: 600; }
+
+#progress { margin-top: 1.3rem; }
+#stages { list-style: none; display: flex; flex-wrap: wrap; gap: .3rem 1.3rem; padding: 0; margin: 0 0 .9rem; color: var(--muted); }
+#stages li { margin: 0; }
+#stages li.now { color: var(--ink); font-weight: 600; box-shadow: 0 2px var(--gold); }
+#stages li.done::after { content: " \2713"; color: var(--accent); font-weight: 700; }
+/* The build as a map: one tile per piece of work. */
+#map { display: grid; grid-template-columns: repeat(auto-fill, minmax(1.5rem, 1fr)); gap: 3px; }
+#map i { aspect-ratio: 1; border-radius: 3px; background: var(--tile); transition: background .4s; }
+#map i.done { background: var(--accent); }
+#map i.busy { background: var(--gold); animation: wait 1.6s ease-in-out infinite; }
+@keyframes wait { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { #map i { animation: none !important; transition: none; } }
+#status { margin: .8rem 0 0; font-variant-numeric: tabular-nums; }
+.notice { border-left: 4px solid var(--gold); padding: .3rem 0 .3rem .9rem; margin: 1rem 0; }
+.notice.error { border-color: var(--bad); }
+.notice p { margin: .2rem 0; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto; }
+footer { color: var(--muted); font-size: .88rem; padding-bottom: 2.5rem; }
+@media (max-width: 34rem) {
+  header { padding-top: 1.4rem; }
+  header img { width: 52px; height: 52px; }
+  h1 { font-size: 1.55rem; }
+  section { padding: 1.1rem; }
+  .jobs { margin-left: 0; }
+}

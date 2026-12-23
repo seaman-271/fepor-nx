@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Builds the web installer (web/) and publishes it on GitHub Pages.
+# Needs Settings > Pages > Source: GitHub Actions. No game data is involved.
+name: Web installer
+
+on:
+  push:
+    branches: [main]
+    paths: ['web/**', 'switch/**', 'tools/**', '.github/workflows/web.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  DEVKIT_IMAGE: docker.io/devkitpro/devkita64:20260219
+  RECOMP_COMMIT: a95fa20f4b5bc9f940b438731de314ff0563d3cd
+
+jobs:
+  # The compiler, as WebAssembly. Takes an hour or two, so it is kept until its script changes.
+  llvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/llvm-wasm/dist
+          key: llvm-wasm-${{ hashFiles('web/tools/build_llvm.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build
+          web/tools/build_llvm.sh ~/llvm-wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: llvm-wasm
+          path: ~/llvm-wasm/dist
+          retention-days: 1
+
+  site:
+    needs: llvm
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: llvm-wasm
+          path: llvm-wasm
+      - run: node --test web/test/*.test.mjs
+      - name: Get devkitPro
+        run: |
+          id=$(docker create "$DEVKIT_IMAGE")
+          docker cp -q "$id:/opt/devkitpro" "$RUNNER_TEMP/devkitpro"
+          docker rm "$id" > /dev/null
+      - name: Build the recompiler
+        run: |
+          git clone -q https://github.com/haegemonia76/fepor-recomp "$RUNNER_TEMP/fepor-recomp"
+          cd "$RUNNER_TEMP/fepor-recomp"
+          git checkout -q "$RECOMP_COMMIT"
+          rustup target add wasm32-wasip1
+          cargo build --release --locked --target wasm32-wasip1 -p fepor-recomp
+      - name: Build the kit
+        run: node web/tools/build_kit.mjs
+        env:
+          DEVKITPRO: ${{ runner.temp }}/devkitpro
+          LLVM_WASM: llvm-wasm/llvm.wasm
+          RECOMP_WASM: ${{ runner.temp }}/fepor-recomp/target/wasm32-wasip1/release/fepor-recomp.wasm
+      - name: Assemble the site
+        run: |
+          mkdir _site
+          cp -r web/index.html web/style.css web/app.js web/config.js web/lib web/kit switch/icon.jpg _site/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: site
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

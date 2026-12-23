@@ -53,6 +53,9 @@ All of this is in the settings menu. Hold Minus to open it.
 
 ## Setup
 
+There are two ways to build the port from your disc: in your browser with the web installer
+([web/](web/README.md) says how it works and how to host it), or on your PC as described here.
+
 You need a Switch that can run homebrew, a USA disc image as a plain `.iso`, and about 10 GB of free
 space on your PC. The first build downloads about 1.3 GB of tools and takes a few minutes.
 
@@ -131,6 +134,7 @@ own script and `PGO_CARD` to a folder with a copy of your save.
 | `switch/render/` | deko3d renderer, shaders, settings menu, input, audio output |
 | `switch/port_edits.txt` | the port's own changes to the generated C++ (applied by `tools/port_edits.py`) |
 | `tools/` | disc preparation, code generation, shader and profile tools |
+| `web/` | the web installer: the same build in a browser |
 
 ## Licence
 

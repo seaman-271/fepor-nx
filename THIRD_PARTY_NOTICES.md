@@ -21,3 +21,16 @@ FEPoR-Switch is licensed under GPL-2.0-or-later (see [LICENSE](LICENSE)). It bui
 
 `switch/render/saltynx.cpp` speaks SaltyNX's public protocol and contains no SaltyNX code. The public
 notes of the MKDD-NX and renut-nx ports were used as guides; no code from them is included.
+
+## Web installer
+
+The page made from `web/` hands out these programs and libraries in compiled form, in its `kit/`
+folder. None of them is stored in this repository; `.github/workflows/web.yml` and `web/tools/` build
+them from the versions named there.
+
+- **Clang and LLD** (Apache-2.0 WITH LLVM-exception), from [YoWASP's branch of LLVM](https://github.com/YoWASP/llvm-project)
+- **fepor-recomp** (GPL-2.0-or-later), at the commit named above
+- **wasi-libc and libc++** (MIT, Apache-2.0 WITH LLVM-exception), inside those two programs
+- **libnx, deko3d, newlib, libgcc and libstdc++** (zlib licence; BSD-style licences; GPL-3.0 with the GCC
+  Runtime Library Exception), from devkitPro
+- **FFmpeg, dav1d and zlib**, from devkitPro's Switch packages, as above

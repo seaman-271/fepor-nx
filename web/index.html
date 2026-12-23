@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FEPoR-Switch installer</title>
+<meta name="description" content="Builds the FEPoR-Switch port from your own disc image, in your browser. Nothing is uploaded.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="icon.jpg">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <img src="icon.jpg" alt="" width="72" height="72">
+  <div>
+    <h1>FEPoR-Switch installer</h1>
+    <p>Builds the Switch port of Fire Emblem: Path of Radiance from your own disc image. It all happens in this browser tab: your game is never uploaded.</p>
+  </div>
+</header>
+
+<main>
+  <noscript><p class="notice error">This page needs JavaScript.</p></noscript>
+  <p class="notice error" id="unsupported" hidden></p>
+
+  <section aria-labelledby="h-disc">
+    <h2 id="h-disc">Choose your disc image</h2>
+    <p>You need the <strong>USA version</strong> (<code>GFEE01</code>) as a plain <code>.iso</code>. For <code>.rvz</code>, <code>.ciso</code> or <code>.gcz</code>, right-click the game in Dolphin, pick Convert File and choose ISO.</p>
+    <label class="drop" id="drop">
+      <input type="file" id="iso" accept=".iso,.gcm">
+      <span class="button">Choose .iso</span>
+      <span id="discState" role="status">or drop it here</span>
+    </label>
+  </section>
+
+  <section aria-labelledby="h-build">
+    <h2 id="h-build">Build the port</h2>
+    <p>The game's code is translated and compiled for the Switch. This is heavy work: use a computer, close other programs and keep this tab open. The first time, it also downloads about <span id="kitSize">30 MB</span> of build tools.</p>
+    <div class="row">
+      <button id="build" disabled>Build</button>
+      <button id="cancel" class="quiet" hidden>Cancel</button>
+      <label class="jobs">Parallel jobs <select id="jobs"></select></label>
+    </div>
+    <p class="hint">Fewer jobs need less memory. Lower this if the build fails.</p>
+    <div id="progress" hidden>
+      <ol id="stages">
+        <li data-stage="kit">Get the build tools</li>
+        <li data-stage="translate">Translate the game code</li>
+        <li data-stage="compile">Compile</li>
+        <li data-stage="optimise">Optimise</li>
+        <li data-stage="link">Link</li>
+      </ol>
+      <div id="map" aria-hidden="true"></div>
+      <p id="status" role="status"></p>
+    </div>
+    <div class="notice error" id="failure" role="alert" hidden>
+      <p id="failureText"></p>
+      <details id="failureMore"><summary>Details</summary><pre id="failureLog"></pre></details>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-save">
+    <h2 id="h-save">Put it on your SD card</h2>
+    <p id="saveIntro">When the build is done, save it here. The port reads the game's data from your disc image, so that goes on the card too.</p>
+    <div class="row">
+      <button id="saveCard" disabled hidden>Write to SD card</button>
+      <button id="saveZip" disabled>Download .zip</button>
+      <button id="saveNro" class="quiet" disabled>Only fepor-nx.nro</button>
+    </div>
+    <p id="saveState" role="status"></p>
+    <ul>
+      <li id="cardHelp" hidden><strong>Write to SD card:</strong> pick the card itself (its top folder). The files go to <code>switch/fepor-nx</code>.</li>
+      <li><strong>Download .zip:</strong> unpack it to the top of the card. You need about 1.5 GB of free space for the zip.</li>
+      <li><strong>Only fepor-nx.nro:</strong> to update a port that is already installed. Replace the file in <code>switch/fepor-nx</code>.</li>
+    </ul>
+    <p>Then hold <kbd>R</kbd> while opening a game on the Switch to get the homebrew menu, and start the port. In the game, hold <kbd>Minus</kbd> for the settings.</p>
+    <p class="notice">The finished <code>.nro</code> has the game's code in it. Please don't share it.</p>
+  </section>
+</main>
+
+<footer>
+  <p>A fan project under the <a href="https://github.com/seaman-271/fepor-nx/blob/main/LICENSE">GPL-2.0-or-later</a>; not affiliated with Nintendo or Intelligent Systems. <a href="https://github.com/seaman-271/fepor-nx">Source code and help</a>, <a href="https://github.com/seaman-271/fepor-nx/blob/main/THIRD_PARTY_NOTICES.md">third-party notices</a>.</p>
+</footer>
+</body>
+</html>

@@ -1,0 +1,40 @@
+# Web installer
+
+A page that builds the port from your disc image without installing anything. It does what
+`build.sh` does, in the browser:
+
+1. reads `main.dol` from the `.iso`, checks it and applies the 16:9 code
+2. runs `fepor-recomp`, compiled to WebAssembly, and applies `switch/port_edits.txt`
+3. compiles and optimises the game code with Clang (also WebAssembly), several pieces at a time
+4. links it with the rest of the port, which is compiled in advance because it has no game code in it
+5. saves `fepor-nx.nro` and your disc image to the SD card or as a `.zip`
+
+The disc image never leaves the PC, and the page has no game code or data. The compiler flags come
+from `switch/Makefile` and `tools/switch-clang`, so there is only one place to change them. Two things
+differ from the normal build: LLD links instead of GNU ld, and there is no Clang profile (PGO).
+
+## Publishing it
+
+1. In the repository's settings, open **Pages** and set the source to **GitHub Actions**.
+2. Push to `main`, or run the **Web installer** workflow by hand under **Actions**.
+
+The first run compiles LLVM and takes a few hours. After that the compiler comes from the cache, and
+is only built again when `web/tools/build_llvm.sh` changes or GitHub drops the cache (after a week
+without a run).
+
+## Running it on your PC
+
+You need devkitPro, Rust with the `wasm32-wasip1` target, Node 22, Python 3, CMake and Ninja.
+
+```bash
+web/tools/build_llvm.sh ~/llvm-wasm
+cargo build --release --locked --target wasm32-wasip1 -p fepor-recomp \
+  --manifest-path reference/fepor-recomp/Cargo.toml
+LLVM_WASM=~/llvm-wasm/dist/llvm.wasm \
+  RECOMP_WASM=reference/fepor-recomp/target/wasm32-wasip1/release/fepor-recomp.wasm \
+  node web/tools/build_kit.mjs
+node web/tools/serve.mjs      # http://localhost:8080
+```
+
+`node --test web/test/*.test.mjs` runs the quick tests. `web/test/browser.mjs` runs the whole page in
+Chromium with a made-up disc.
