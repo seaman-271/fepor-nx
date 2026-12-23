@@ -59,7 +59,11 @@ jobs:
       - name: Get devkitPro
         run: |
           id=$(docker create "$DEVKIT_IMAGE")
-          docker cp -q "$id:/opt/devkitpro" "$RUNNER_TEMP/devkitpro"
+          # Only what tools/Containerfile takes too: docker cp refuses a link in the pacman folder.
+          for dir in devkitA64 libnx tools portlibs/switch; do
+            mkdir -p "$RUNNER_TEMP/devkitpro/$(dirname "$dir")"
+            docker cp -q "$id:/opt/devkitpro/$dir" "$RUNNER_TEMP/devkitpro/$dir"
+          done
           docker rm "$id" > /dev/null
       - name: Build the recompiler
         run: |
