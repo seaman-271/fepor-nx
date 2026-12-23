@@ -74,9 +74,7 @@ std::mutex& clock_mutex() {
 
 }  // namespace
 
-uint64_t profile_ns() {
-    return raw_ns();
-}
+uint64_t profile_ns() { return raw_ns(); }
 
 uint64_t now_ns() {
     if (__builtin_expect(!g_legacy.load(std::memory_order_relaxed), 1)) return raw_ns();
@@ -121,7 +119,7 @@ void clock_set_milli(int milli) {
     s.milli = milli;
 }
 
-// ---- V32: video interrupt paced by the display queue ----
+// ---- Video interrupt paced by the display queue ----
 // The GameCube refreshes at 59.94 Hz and the screen at 60 Hz. The renderer
 // reports how long each frame waits for the display, and the interrupt keeps
 // that wait short but not zero: one finished image stays in reserve, so a frame
@@ -132,8 +130,8 @@ void clock_set_milli(int milli) {
 namespace {
 std::atomic<uint64_t> g_movie_at{0};
 std::atomic<uint64_t> g_full_at{0}, g_thin_at{0};  // last reports, now_ns() time
-constexpr uint64_t kNominal = 16666667;   // 60 Hz, ns
-constexpr uint64_t kSlower = 250000;      // per interrupt, ns
+constexpr uint64_t kNominal = 16666667;            // 60 Hz, ns
+constexpr uint64_t kSlower = 250000;               // per interrupt, ns
 constexpr uint64_t kFaster = 100000;
 constexpr uint64_t kLevelHold = 100000000;  // a report counts this long
 }  // namespace
@@ -143,9 +141,7 @@ void display_level(int level, uint64_t ns) {  // renderer thread
     g_thin_at.store(level < 0 ? ns : 0, std::memory_order_relaxed);
 }
 
-void display_movie(uint64_t ns) {
-    g_movie_at.store(ns, std::memory_order_relaxed);
-}
+void display_movie(uint64_t ns) { g_movie_at.store(ns, std::memory_order_relaxed); }
 
 uint64_t display_next_vi(uint64_t at, uint64_t period) {  // guest thread only
     auto recent = [at](const std::atomic<uint64_t>& t, uint64_t hold) {
@@ -176,8 +172,8 @@ void log_thread_core(const char* name) {
 void pin_thread(const char* name, int core, int prio) {
 #ifdef __SWITCH__
     // Threads created with the default core all start on core 0 at priority
-    // 0x3b, where the kernel time-slices them (the V7 log: guest, GX worker,
-    // audio and input on core 0). Give the guest a core of its own.
+    // 0x3b, where the kernel time-slices them (guest, GX worker, audio
+    // and input all on core 0). Give the guest a core of its own.
     const Result rc = svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1ull << core);
     if (R_FAILED(rc)) log_printf("threads-v8: %s pin to core %d failed (rc 0x%x)\n", name, core, (unsigned)rc);
     if (prio >= 0) {

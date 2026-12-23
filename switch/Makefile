@@ -23,7 +23,10 @@ ARCH    := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -ftls-mod
 CXX      := $(DEVKITA64)/bin/aarch64-none-elf-g++
 LDFLAGS  := -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH)
 LIBS     := -ldeko3d -lnx
-LIBDIRS  := -L$(DEVKITPRO)/libnx/lib
+# newlib keeps its position-independent libraries here. devkitA64's GCC looked there
+# by itself up to 16.1; without them the link fails with "dynamic relocations".
+PIC_LIBDIR := $(DEVKITPRO)/devkitA64/aarch64-none-elf/lib/pic
+LIBDIRS  := -L$(DEVKITPRO)/libnx/lib -L$(PIC_LIBDIR)
 
 SWITCH_CLANG ?= ../tools/switch-clang
 CLANG_BIN    ?= $(if $(shell command -v clang-18),clang-18,clang)
@@ -117,11 +120,11 @@ SHADER_HEADER := $(BUILD)/shaders_embedded.h
 SHADER_SRC  := $(wildcard $(SHADER_DIR)/*.frag) $(wildcard $(SHADER_DIR)/*.vert) \
                $(wildcard $(SHADER_DIR)/*.glsl) $(wildcard $(SHADER_DIR)/*.txt) ../tools/embed_shaders.py
 
-RUNTIME_MODULES := native clock trace machine boot abi sched intr hle hw gx tex tev_glsl di exi card si dsp ax ai
+RUNTIME_MODULES := native clock trace machine boot forecast abi sched intr hle hw gx tex tev_glsl di exi card si dsp ax ai
 GAME_RT_OBJ     := $(addprefix $(BUILD)/game/rt/,$(addsuffix .o,$(RUNTIME_MODULES)))
-GAME_RENDER_OBJ := $(BUILD)/game/render/frame_queue.o $(BUILD)/game/render/render_dk.o \
-                   $(BUILD)/game/render/audio_out.o $(BUILD)/game/render/input.o \
-                   $(BUILD)/game/render/menu.o $(BUILD)/game/render/saltynx.o
+GAME_RENDER_OBJ := $(addprefix $(BUILD)/game/render/,$(addsuffix .o, \
+                   render_dk render_setup render_shaders render_textures render_draw render_sprites render_present \
+                   render_stats sprite_layout mesh_info image_pool frame_queue audio_out input menu forecast_panel saltynx))
 GAME_MAIN_OBJ   := $(BUILD)/game/runtime_main.o
 GAME_AOT_OBJ    := $(BUILD)/aot/fp.o $(BUILD)/aot/guest_shim.o
 NXTHP_OBJ       := thirdparty/nxthp/out/nxthp.o
@@ -176,7 +179,7 @@ $(GAME_TARGET).elf: $(GAME_OBJS) $(DEKO_STAMP)
 	$(CXX) $(LDFLAGS) $(LTO_LINK) -Wl,--gc-sections -Wl,-Map,$(BUILD)/$(GAME_TARGET).map $(filter-out $(DEKO_STAMP),$^) $(LIBDIRS) $(LIBS) -o $@
 
 $(GAME_TARGET).nacp: Makefile | $(BUILD)
-	$(TOOLS)/nacptool --create "Fire Emblem: Path of Radiance" "FEPoR-Switch" "1.0.0" $@
+	$(TOOLS)/nacptool --create "Fire Emblem: Path of Radiance" "FEPoR-Switch" "1.1.0" $@
 
 $(GAME_TARGET).nro: $(GAME_TARGET).elf $(GAME_TARGET).nacp $(ICON) Makefile
 	$(TOOLS)/elf2nro $< $@ --nacp=$(GAME_TARGET).nacp --icon=$(ICON)

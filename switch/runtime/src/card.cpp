@@ -3,7 +3,7 @@
 // (card.rs). The image is Dolphin's raw format: the card contents byte for byte, no header,
 // size = megabits * 131072. The command set and status behaviour follow Dolphin's EXI memory
 // card device (GPL-2.0-or-later) so saves made here load in Dolphin and the other way round.
-// V37: the card can also be a folder of .gci files, one per save (Dolphin's "GCI folder"): the
+// The card can also be a folder of .gci files, one per save (Dolphin's "GCI folder"): the
 // image is put together from them at start, and changed saves are written back as .gci files.
 #include <algorithm>
 #include <array>
@@ -50,7 +50,7 @@ constexpr uint8_t PAGE_PROGRAM = 0xF2;
 constexpr uint8_t CHIP_ERASE = 0xF4;
 }  // namespace cmd
 
-// ---- Card file system (V37), all big-endian: header, directory, directory copy,
+// ---- Card file system, all big-endian: header, directory, directory copy,
 // block map, block map copy, then the saves. A .gci file is a 64-byte directory
 // entry followed by the save's blocks.
 constexpr size_t kEntry = 0x40, kEntries = 127, kFirstData = 5;
@@ -224,9 +224,9 @@ struct SaveFile {
 }  // namespace
 
 struct MemCard::Impl {
-    FILE* file = nullptr;          // raw image
-    std::string folder;            // or a folder of .gci files
-    std::vector<SaveFile> saves;   // writer thread, once running
+    FILE* file = nullptr;         // raw image
+    std::string folder;           // or a folder of .gci files
+    std::vector<SaveFile> saves;  // writer thread, once running
     std::vector<uint8_t> data;
     uint8_t status = STATUS_BUSY | STATUS_UNLOCKED | STATUS_READY;
     uint8_t interrupt_switch = 0;
@@ -236,11 +236,11 @@ struct MemCard::Impl {
     uint32_t address = 0;
     uint8_t buffer[128] = {};
 
-    // V30: write-behind. The game programs the card in 128-byte pages, and every
-    // page was one flushed SD write on the guest thread, which also mixes the
-    // sound: saving stuttered. Changed blocks are now marked and a thread writes
-    // them, grouped, once the card has been quiet for kQuiet (at most kLongest
-    // after the first change). card_flush() waits for it on every exit path.
+    // Write-behind. The game programs the card in 128-byte pages; one flushed SD
+    // write per page on the guest thread, which also mixes the sound, would make
+    // saving stutter. Changed blocks are marked and a thread writes them, grouped,
+    // once the card has been quiet for kQuiet (at most kLongest after the first
+    // change). card_flush() waits for it on every exit path.
     static constexpr auto kQuiet = std::chrono::milliseconds(100);
     static constexpr auto kLongest = std::chrono::milliseconds(500);
     static constexpr size_t kSystemBlocks = 5;  // header, directory and block map with their copies
@@ -346,7 +346,7 @@ struct MemCard::Impl {
         return true;
     }
 
-    // V37: write every save that differs from its file. mu is released during file access.
+    // Write every save that differs from its file. mu is released during file access.
     bool write_saves(std::unique_lock<std::mutex>& lk, std::vector<uint8_t>& copy) {
         copy = data;
         std::fill(dirty.begin(), dirty.end(), 0);
@@ -566,17 +566,11 @@ void card_flush() {
     if (MemCard::Impl* im = MemCard::Impl::current.load()) im->flush();
 }
 
-bool MemCard::valid() const {
-    return impl_ && !impl_->data.empty();
-}
+bool MemCard::valid() const { return impl_ && !impl_->data.empty(); }
 
-uint32_t MemCard::card_id() const {
-    return impl_ ? impl_->card_id() : 0;
-}
+uint32_t MemCard::card_id() const { return impl_ ? impl_->card_id() : 0; }
 
-bool MemCard::interrupt_pending() const {
-    return impl_ && impl_->interrupt_switch != 0 && impl_->interrupt_set;
-}
+bool MemCard::interrupt_pending() const { return impl_ && impl_->interrupt_switch != 0 && impl_->interrupt_set; }
 
 void MemCard::set_cs(bool selected) {
     if (!impl_) return;
@@ -615,8 +609,7 @@ void MemCard::set_cs(bool selected) {
                 im.command_done();
             }
             break;
-        default:
-            break;
+        default: break;
     }
 }
 
@@ -636,8 +629,7 @@ uint8_t MemCard::transfer_byte(uint8_t byte) {
     } else {
         switch (im.command) {
             case cmd::NINTENDO_ID:
-                byte = im.position == 1 ? 0x80
-                                        : (uint8_t)(im.card_id() >> (24 - (((im.position - 2) & 3) * 8)));
+                byte = im.position == 1 ? 0x80 : (uint8_t)(im.card_id() >> (24 - (((im.position - 2) & 3) * 8)));
                 break;
             case cmd::READ_ARRAY: {
                 switch (im.position) {
@@ -645,17 +637,10 @@ uint8_t MemCard::transfer_byte(uint8_t byte) {
                         im.address = (uint32_t)byte << 17;
                         byte = 0xFF;
                         break;
-                    case 2:
-                        im.address |= (uint32_t)byte << 9;
-                        break;
-                    case 3:
-                        im.address |= ((uint32_t)(byte & 3)) << 7;
-                        break;
-                    case 4:
-                        im.address |= (uint32_t)(byte & 0x7F);
-                        break;
-                    default:
-                        break;
+                    case 2: im.address |= (uint32_t)byte << 9; break;
+                    case 3: im.address |= ((uint32_t)(byte & 3)) << 7; break;
+                    case 4: im.address |= (uint32_t)(byte & 0x7F); break;
+                    default: break;
                 }
                 if (im.position > 1) {
                     uint8_t b = 0;
@@ -667,9 +652,7 @@ uint8_t MemCard::transfer_byte(uint8_t byte) {
                 }
                 break;
             }
-            case cmd::READ_STATUS:
-                byte = im.status;
-                break;
+            case cmd::READ_STATUS: byte = im.status; break;
             case cmd::READ_ID: {
                 const uint16_t id = 0xC221u;
                 if (im.position == 1) {
@@ -693,32 +676,19 @@ uint8_t MemCard::transfer_byte(uint8_t byte) {
                 if (im.position == 1) im.interrupt_switch = byte;
                 byte = 0xFF;
                 break;
-            case cmd::CHIP_ERASE:
-                byte = 0xFF;
-                break;
+            case cmd::CHIP_ERASE: byte = 0xFF; break;
             case cmd::PAGE_PROGRAM:
                 switch (im.position) {
-                    case 1:
-                        im.address = (uint32_t)byte << 17;
-                        break;
-                    case 2:
-                        im.address |= (uint32_t)byte << 9;
-                        break;
-                    case 3:
-                        im.address |= ((uint32_t)(byte & 3)) << 7;
-                        break;
-                    case 4:
-                        im.address |= (uint32_t)(byte & 0x7F);
-                        break;
-                    default:
-                        break;
+                    case 1: im.address = (uint32_t)byte << 17; break;
+                    case 2: im.address |= (uint32_t)byte << 9; break;
+                    case 3: im.address |= ((uint32_t)(byte & 3)) << 7; break;
+                    case 4: im.address |= (uint32_t)(byte & 0x7F); break;
+                    default: break;
                 }
                 if (im.position >= 5) im.buffer[(im.position - 5) & 0x7F] = byte;
                 byte = 0xFF;
                 break;
-            default:
-                byte = 0xFF;
-                break;
+            default: byte = 0xFF; break;
         }
     }
     im.position += 1;

@@ -12,10 +12,10 @@
 ~ 13432 5 10 f_8000c0c0_exact
 @ unit_0005.cpp 0b874d1e77620a492c7d23d397acc5508484acb2a14cb11e6c126ff1f24ae684 9871c42c46975924caab913e08e91e02598c2f32b728964941cea38c55aa07e0
 ~ 21254 5 10 f_80063614_exact
-@ unit_0006.cpp e3c4a9c8a895cf4e9b847d5602f43244d4860c2dbe435a756ff29e872c9e170f 40d31fe154c77517ea975993189ed3d338e7aa53ba2fd46856b86a6519c0a3bd
+@ unit_0006.cpp e3c4a9c8a895cf4e9b847d5602f43244d4860c2dbe435a756ff29e872c9e170f 488df02236f47c5c5939e13f00ff3864838f618e8c32837b923c8d60c8404919
 % 6859 7061
 + 0 63
-|// FEPoR battle S16.8 specialization v1 (+V7 locked-cache pointer, +V24 native skinning)
+|// Fast paths for the battle skinning loops (S16.8 data in the locked cache)
 |#include "fepor/ppc.h"
 |#include "fepor/skin_v24.h"
 |namespace fepor {
@@ -27,7 +27,7 @@
 |__attribute__((noinline)) inline void battle_st_slow(uint8_t* m, uint32_t ea, uint32_t g, uint32_t w, v2d v) {
 |    psq_st(m, ea, g, w, v);
 |}
-|// V7: the skinning loop (f_8006d54c/f_8006d66c) reads and writes the
+|// The skinning loop (f_8006d54c/f_8006d66c) reads and writes the
 |// locked cache at 0xE0000000, which failed the RAM bound and took the slow
 |// byte-wise device path for every lane. Resolve RAM or locked cache to one
 |// host pointer; both hold guest byte order, so the decode is unchanged.
@@ -81,7 +81,7 @@
 ~ 6837 0 15 static void f_8006d54c_exact
 ~ 6940 0 15 static void f_8006d66c_exact
 + 7936 49
-|// V28: frame pacing without the 30 fps lock.
+|// Frame pacing without the 30 fps lock.
 |// The original frame end does two things when a frame crosses a display
 |// refresh: it waits for the next refresh anyway, and it sets flag 4, which makes
 |// the main loop skip the next draw and run the game logic twice. A frame a
@@ -132,7 +132,7 @@
 |
 - 7992 1
 + 7991 4
-|    // V29: the game aborts a frame and resets its GPU after this many refreshes
+|    // The game aborts a frame and resets its GPU after this many refreshes
 |    // without a finished frame. A slow frame here is a stall, not a hung GPU, and
 |    // the reset makes it far longer, so allow ten times as long.
 |    r[0] = ld32(m, (r[13] + 0xffff8594u)) * 10u;
@@ -155,7 +155,7 @@
 |    else f_8020a51c(c);           // late: only let equal-priority threads run
 ~ 16177 11 6 0x1e9u
 + 20570 49
-|// V24: native versions of the two skinning kernels (see fepor/skin_v24.h).
+|// Native versions of the two skinning kernels (see fepor/skin_v24.h).
 |// Same results as the exact paired-single path (checked against ppc.h over
 |// 1.2M random outputs, 0 differences); any unusual input takes the exact path.
 |static void f_8006d54c_exact(Context& __restrict c);
@@ -221,24 +221,29 @@
 ~ 29964 11 6 0x358u
 @ unit_0025.cpp 246cd70965e96fda272e66e43db8077d379231eddd9120c3886a0cc7fd46f969 22b1ba5b3dbd0447d2794f8a22a305bd293d47212d97743edcf6a4f0143d7019
 ~ 643 18 11 0xffffffc3u
+@ unit_0026.cpp 5a3add133edd374c692ba25efc50b8960b4845fc3fea9d4bad0995a33d4f497e dcbe4155cf6e468c70bd1cead1238f72b6ee8e955134049128fa7f8bf4236ef1
++ 2 1
+|namespace fepor { void battle_forecast(const uint8_t* ram, uint32_t battle); }  // runtime/src/forecast.cpp
++ 11119 1
+|    fepor::battle_forecast(m, r[30]);
 @ unit_0027.cpp ea2c848829a992a3b0fa1b2d3c48e56c15e0a1ed0a3ddb5ae7eae38c48010052 aff12c70d569137b4f5122b373a1611c76ff626fb09e5ae902a8ff1a6ad196d8
 ~ 2646 8 11  = fill(ldfs(m, (r[2] + 0xffffa564u)))
 ~ 2647 15 1 2
 ~ 2648 15 1 2
 @ unit_0029.cpp b126bd9ac8b4197468bb1f140c12b06099b279a69209638a7b252ea8eccc627d a277ef4c45a977a5c44cdf68c145b89372b6dfc9e606d90b7afe6f798cb5e0b1
 ~ 5049 11 11 0xffffff9au
-@ unit_0030.cpp a4b3826a586f057026da4fd3b43aafe0f70c6a06c4adc7fdd7c8d932cbb00e72 a5ebb968238b3ab01d104fb6e77dc1ba5689359af5b8d7b31cbb8b82efb7d3f4
+@ unit_0030.cpp a4b3826a586f057026da4fd3b43aafe0f70c6a06c4adc7fdd7c8d932cbb00e72 33c1f8a3403a650b8fe4450d2c07c36029a96f67affe8a73db8376c40f2cc0e5
 + 2 1
-|extern "C" void fepor_osreport(fepor::Context*);  // V7
+|extern "C" void fepor_osreport(fepor::Context*);
 ~ 13453 5 10 f_80201ff0_exact
 ~ 13479 5 10 f_80202024_exact
 + 20707 1
-|    fepor_osreport(&c);  // V7: mirror guest OSReport into the log
-@ unit_0031.cpp fef6461447d3dddea3987ead4683224e7841f636c2a905c2dbfd11c9e3d59290 613046745ce402aadf674bdf2cb277fa321cba42f82dd3f5f2891d28a729a56f
+|    fepor_osreport(&c);  // copy the game's OSReport into the log
+@ unit_0031.cpp fef6461447d3dddea3987ead4683224e7841f636c2a905c2dbfd11c9e3d59290 e9d114f7b194551d2f5188e48b918520f282f9d864dbaf7bccaa358207dce9a6
 + 2 1
-|extern "C" void fepor_os_reset(fepor::Context*);  // V37
+|extern "C" void fepor_os_reset(fepor::Context*);
 + 4138 1
-|    fepor_os_reset(&c);  // V37: OSResetSystem restarts the game in place; does not return
+|    fepor_os_reset(&c);  // OSResetSystem restarts the game in place; does not return
 @ unit_0032.cpp f2e137298369f304cea4e6c2a0a930978490cf9ed0ce3ba3b860a2dc58cb983b eba9f4bf5a051c111c4e82b5fbeaaf745ff89fe19baac3dd9c12acc461daf47a
 ~ 19440 5 10 f_8021f750_exact
 ~ 20112 5 10 f_8021fe4c_exact

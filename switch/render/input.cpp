@@ -57,9 +57,8 @@ uint8_t axis(int32_t v) {
 }
 
 uint64_t pack(const fepor::rt::PadState& p) {
-    return (uint64_t)p.buttons | ((uint64_t)p.sx << 16) | ((uint64_t)p.sy << 24) |
-           ((uint64_t)p.cx << 32) | ((uint64_t)p.cy << 40) | ((uint64_t)p.lt << 48) |
-           ((uint64_t)p.rt << 56);
+    return (uint64_t)p.buttons | ((uint64_t)p.sx << 16) | ((uint64_t)p.sy << 24) | ((uint64_t)p.cx << 32) |
+           ((uint64_t)p.cy << 40) | ((uint64_t)p.lt << 48) | ((uint64_t)p.rt << 56);
 }
 
 }  // namespace
@@ -75,19 +74,19 @@ struct Input::Impl {
         padInitializeDefault(&pad);
 
         uint64_t last_packed = ~0ull;
-        u64 prev_buttons = 0, suppress=0;
+        u64 prev_buttons = 0, suppress = 0;
         uint16_t stable_buttons = 0;
         uint64_t release_at[16]{};
         uint64_t minus_at = 0;  // tick of the Minus press being held, 0 when none
 
         while (running.load(std::memory_order_relaxed)) {
             padUpdate(&pad);
-            const u64 rawButtons=padGetButtons(&pad);
+            const u64 rawButtons = padGetButtons(&pad);
             suppress &= rawButtons;
-            u64 b=rawButtons & ~suppress;
+            u64 b = rawButtons & ~suppress;
             const u64 tick = armGetSystemTick();
 
-            // V37: L + R + Plus restarts the game. The three buttons then do
+            // L + R + Plus restarts the game. The three buttons then do
             // nothing until they are released.
             constexpr u64 kReset = HidNpadButton_L | HidNpadButton_R | HidNpadButton_Plus;
             if ((b & kReset) == kReset && !menu_state().open.load()) {
@@ -102,28 +101,32 @@ struct Input::Impl {
             prev_buttons = b;
 
             MenuState& ms = menu_state();
-            const bool was=ms.open.load();
-            // V37: hold Minus for half a second to open the menu; one press closes it.
-            if(was || !(b & HidNpadButton_Minus)) minus_at=0;
-            else if(pressed & HidNpadButton_Minus) minus_at=tick;
-            const bool held=minus_at && armTicksToNs(tick-minus_at)>=500000000ull;
-            if(held) minus_at=0;
-            if(held || (was && (pressed & (HidNpadButton_Minus | HidNpadButton_B)))) {
-                if(was && ms.confirm.load() && (pressed & HidNpadButton_B)) ms.confirm=false;
+            const bool was = ms.open.load();
+            // Minus opens the menu when held for half a second, or at once ("Open menu"
+            // in the settings); one press closes it.
+            if (was || !(b & HidNpadButton_Minus)) minus_at = 0;
+            else if (pressed & HidNpadButton_Minus) minus_at = tick;
+            const bool held = minus_at && (!ms.menuhold.load() || armTicksToNs(tick - minus_at) >= 500000000ull);
+            if (held) minus_at = 0;
+            if (held || (was && (pressed & (HidNpadButton_Minus | HidNpadButton_B)))) {
+                if (was && ms.confirm.load() && (pressed & HidNpadButton_B)) ms.confirm = false;
                 else {
-                    ms.open=!was;
-                    ms.confirm=false;
-                    if(was){ms.save=true;suppress=rawButtons;}
+                    ms.open = !was;
+                    ms.confirm = false;
+                    if (was) {
+                        ms.save = true;
+                        suppress = rawButtons;
+                    }
                 }
                 ++ms.revision;
-            } else if(was && pressed){
-                int dy=!!(pressed&HidNpadButton_Down)-!!(pressed&HidNpadButton_Up);
-                int dx=!!(pressed&HidNpadButton_Right)-!!(pressed&HidNpadButton_Left);
-                const int tab=!!(pressed&HidNpadButton_R)-!!(pressed&HidNpadButton_L);
-                if(tab) menu_tab(tab);
-                else menu_action(dy,dx,pressed&HidNpadButton_A);
+            } else if (was && pressed) {
+                int dy = !!(pressed & HidNpadButton_Down) - !!(pressed & HidNpadButton_Up);
+                int dx = !!(pressed & HidNpadButton_Right) - !!(pressed & HidNpadButton_Left);
+                const int tab = !!(pressed & HidNpadButton_R) - !!(pressed & HidNpadButton_L);
+                if (tab) menu_tab(tab);
+                else menu_action(dy, dx, pressed & HidNpadButton_A);
             }
-            const bool menu_open=was || ms.open.load();
+            const bool menu_open = was || ms.open.load();
 
             // Press immediately. Debounce releases independently so a second
             // button cannot restart the first button's timer.

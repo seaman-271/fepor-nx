@@ -39,14 +39,14 @@ layout(std140, binding = 0) uniform Vert
     vec4 vp;   // .x, .y, .z (width), .w (height): GX viewport in guest pixels
     vec4 efb;  // .x = half width of the guest EFB in guest pixels (320 or 432)
     vec4 pick; // .x = texture coordinate set for the 1-stage shader (unused here)
-    vec4 fogA, fogColor, fogRange;  // VertUbo in render_dk.cpp
+    vec4 fogA, fogColor, fogRange;  // VertUbo in renderer.h
 } V;
 
-// V36 fog. GX: f = A / (B - z) * range(x) - C, with z = zw / w. Three terms that are
+// Fog. GX: f = A / (B - z) * range(x) - C, with z = zw / w. Three terms that are
 // linear in clip space travel in the unused fourth component of the first three
 // texture coordinates: distance = x / y and range offset = z / w ratios, formed per
 // pixel by apply_fog() in tools/embed_shaders.py, the way projected textures are.
-// V33-V35 used two locations of their own, which looked wrong on the console.
+// (Two locations of their own come out wrong on the console.)
 #ifdef FOG
 void write_fog(float zw, float w, float sx)
 {

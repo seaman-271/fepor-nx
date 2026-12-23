@@ -3,7 +3,7 @@
 // stage 0 texture * vertex colour, stage 1 averages it with another
 // texture * vertex colour, stage 2 adds half a third texture and subtracts
 // stage-2 KONST alpha * that texture's alpha. Alpha test aq > aref.x.
-// Selected only for the exact TEV state checked in is_tev3() in render_dk.cpp.
+// Selected only for the exact TEV state checked in is_tev3() in tev_spec.h.
 layout(location = 0) in vec4 v_col0;
 layout(location = 2) in vec3 v_uv0;
 layout(location = 3) in vec3 v_uv1;

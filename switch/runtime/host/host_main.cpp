@@ -53,12 +53,12 @@ std::string env_or(const char* name, const char* fallback) {
     }
     const fepor::rt::Machine& m = fepor::rt::machine();
     const fepor::rt::GxStats gx = m.hw.gx_stats();
-    std::fprintf(stderr,
-                 "host: %s after %.2f s: retraces=%llu game_frames=%llu switches=%llu draws=%llu copies=%llu unknown=%llu\n",
-                 why, (double)fepor::rt::now_ns() / 1e9, (unsigned long long)fepor::rt::g_stats.retraces,
-                 (unsigned long long)fepor::rt::g_stats.game_frames,
-                 (unsigned long long)fepor::rt::g_stats.switches, (unsigned long long)gx.draws,
-                 (unsigned long long)gx.copies, (unsigned long long)gx.unknown);
+    std::fprintf(
+        stderr,
+        "host: %s after %.2f s: retraces=%llu game_frames=%llu switches=%llu draws=%llu copies=%llu unknown=%llu\n",
+        why, (double)fepor::rt::now_ns() / 1e9, (unsigned long long)fepor::rt::g_stats.retraces,
+        (unsigned long long)fepor::rt::g_stats.game_frames, (unsigned long long)fepor::rt::g_stats.switches,
+        (unsigned long long)gx.draws, (unsigned long long)gx.copies, (unsigned long long)gx.unknown);
     std::fflush(nullptr);
     std::_Exit(code);
 }
@@ -157,8 +157,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "host: %s\n", err.c_str());
         return 2;
     }
-    std::fprintf(stderr, "host: disc %s, %llu bytes (%s)\n", g_disc.game_id().c_str(), (unsigned long long)g_disc.size(),
-                 iso.c_str());
+    std::fprintf(stderr, "host: disc %s, %llu bytes (%s)\n", g_disc.game_id().c_str(),
+                 (unsigned long long)g_disc.size(), iso.c_str());
 
     if (!card.empty() && card != "none") {
         // Never write to the supplied card: work on a copy under out/ (git-ignored).

@@ -16,12 +16,15 @@ This is a fan project and has nothing to do with Nintendo or Intelligent Systems
 | ![Oscar and Titania talking on the map](docs/map-talk.jpg) | ![Moving a unit on the map](docs/map-move.jpg) |
 | ![Oscar fighting a bandit in chapter 2](docs/combat.jpg) | ![Titania talking to Rhys](docs/story-talk.jpg) |
 | ![Mist cheering Ike on before he fights Boyd](docs/battle.jpg) | ![The chapter 1 map](docs/map.jpg) |
+| ![Ike fighting a bandit, with the forecast between the HP bars](docs/forecast.jpg) | ![The same fight on the map, with battle animations off](docs/map-fight.jpg) |
 
 ## What works
 
 I've played from the prologue into chapter 2 on a real Switch, mostly at 60 FPS on stock clocks. It
 can dip while a map or battle loads. I haven't played past chapter 2 on it yet.
 
+- Hit, damage and crit stay on screen during a fight, with a red x2 for a unit that attacks twice. This
+  works with battle animations on or off, and can be turned off.
 - Saves are `.gci` files, so you can move them to and from Dolphin
 - L + R + Plus resets to the title without closing the game
 - The logos at startup can be skipped
@@ -36,8 +39,8 @@ If something breaks, open an issue and attach `switch/fepor-nx/logs/game.log`.
 Maps and battles are 16:9 and show more on the left and right. The HUD isn't stretched. These parts
 move out toward the sides of the screen instead:
 
-- HP bars and name plates in battle
-- the command menu, item list, unit window, combat forecast and place names on the map
+- HP bars and name plates in battle, and in fights on the map
+- the command menu, item and trade lists, unit window, combat forecast and place names on the map
 - the portrait text boxes when units talk on the map
 
 ## Graphics
@@ -49,15 +52,25 @@ move out toward the sides of the screen instead:
 - Text has its own scaling filter, and so do portraits and icons: area (smooth, the default), nearest
   (sharp pixels) or bilinear (softer).
 
-All of this is in the settings menu. Hold Minus to open it.
+All of this is in the settings menu. Hold Minus to open it, or change it to a single press in the
+System tab.
 
 ## Setup
 
-There are two ways to build the port from your disc: in your browser with the web installer
-([web/](web/README.md) says how it works and how to host it), or on your PC as described here.
+You need a Switch that can run homebrew and a USA disc image as a plain `.iso`. There are two ways to
+build the port. Both give you the same port.
 
-You need a Switch that can run homebrew, a USA disc image as a plain `.iso`, and about 10 GB of free
-space on your PC. The first build downloads about 1.3 GB of tools and takes a few minutes.
+### In your browser
+
+Open the [web installer](https://seaman-271.github.io/fepor-nx/) on a computer, choose your `.iso` and
+press Build. It can write to your SD card directly (Chrome or Edge) or give you a `.zip`. There's
+nothing to install, and your disc image isn't uploaded: the compiler runs inside the page.
+[web/README.md](web/README.md) says how.
+
+### On your PC
+
+You need about 10 GB of free space. The first build downloads about 1.3 GB of tools and takes a few
+minutes.
 
 1. Click **Code > Download ZIP** on this page and unpack it. You need the whole folder, not just the
    build script.
@@ -66,10 +79,15 @@ space on your PC. The first build downloads about 1.3 GB of tools and takes a fe
      Windows PC yet, so let me know if it fails.
    - Linux: install `podman` or Docker, then run `./build.sh /path/to/game.iso`
 3. Copy the `switch` folder from `sd-card` to the root of your SD card.
-4. Hold R while opening a game to get the homebrew menu, then start the port.
+
+Either way, hold R while opening a game to get the homebrew menu, then start the port.
+
+To update, build again and replace `switch/fepor-nx/fepor-nx.nro`. Your saves and settings stay.
 
 ### If it doesn't work
 
+- **The web installer stops or crashes:** it probably ran out of memory. Close other tabs and choose
+  fewer parallel jobs.
 - **WSL is missing or too old (Windows):** follow the steps it prints, then drag the `.iso` again. If
   it still fails, turn on virtualization in your BIOS.
 - **"Not a plain image of the USA disc":** other regions don't work. `.rvz`, `.ciso` and `.gcz` have to
@@ -88,7 +106,7 @@ space on your PC. The first build downloads about 1.3 GB of tools and takes a fe
 | ZL / ZR | L / R |
 | R | Z |
 | Plus | Start |
-| Hold Minus | Settings |
+| Hold Minus | Settings (or press, see above) |
 | L + R + Plus | Soft reset (you lose unsaved progress) |
 
 ## Building without the script

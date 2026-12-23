@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// 2D draws. The game lays its screens out for 4:3 and its widescreen patch
+// squeezes them into the middle of the picture. Here the parts that belong to a
+// side move to the side of the screen, quad by quad and without stretching, and
+// small pictures and text get a sampler that keeps them sharp.
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#include "draw_call.h"
+#include "renderer.h"
+
+namespace fepor_nx {
+
+using fepor::rt::log_printf;
+
+namespace {
+
+uint8_t color_byte(float x) {
+    // Same rounding as lround(x * 255) for x in [0, 1], without a libm call.
+    if (!(x > 0.0f)) return 0;
+    if (x >= 1.0f) return 255;
+    return (uint8_t)(int)(x * 255.0f + 0.5f);
+}
+
+bool whole_number(float v) { return std::abs(v - std::round(v)) <= .001f; }
+
+const char* name_of(SpriteKind kind) {
+    switch (kind) {
+        case SpriteKind::Dialogue: return "dialogue";
+        case SpriteKind::Glyph: return "glyph";
+        case SpriteKind::Face: return "face";
+        case SpriteKind::Popup: return "map-photo";
+        default: return "base";
+    }
+}
+
+// The first few sprites of every kind go to the log.
+void report_sprite(SpriteKind kind, const SpriteRect& rect, const GxTextureDesc& tex) {
+    static unsigned seen[6]{};
+    if (seen[int(kind)] >= 6) return;
+    ++seen[int(kind)];
+    log_printf("pixel-ui %s fmt=%u %ux%u at %.2f,%.2f size %.2fx%.2f src %.2fx%.2f\n", name_of(kind),
+               unsigned(tex.format), tex.width, tex.height, rect.origin[0], rect.origin[1], rect.span[0], rect.span[1],
+               rect.texels[0], rect.texels[1]);
+}
+
+void report_aligned(const SpriteRect& rect, const GxTextureDesc& tex) {
+    static unsigned reports = 0;
+    if (reports >= 12 || rect.texels[0] < 6 || rect.origin[0] < 0) return;
+    ++reports;
+    log_printf("area-ui glyph fmt=%u atlas=%ux%u src=%.2fx%.2f guest=%.2fx%.2f\n", unsigned(tex.format), tex.width,
+               tex.height, rect.texels[0], rect.texels[1], rect.span[0], rect.span[1]);
+}
+
+}  // namespace
+
+// Recognise a 4:3 picture that fills the screen (a dialogue backdrop) by its
+// edges: bits 0 and 1 for its left and right side at the top, 2 and 3 for the
+// same at the dialogue box or the bottom. Its tiles can be separate draws.
+void Renderer::note_picture_edges(const DrawCall& d) {
+    const size_t n = d.input_vertices();
+    if (!d.flat() || scene_.mapDraws || !d.traits.usedMaps || d.traits.stages > 2 || scene_.pictureEdges == 15 ||
+        n < 4 || n > 64)
+        return;
+    const float* viewport = d.st.viewport;
+    for (const GxVertex& v : d.ev.verts) {
+        if (!(v.pos[3] > 0.00001f)) continue;
+        const float x = viewport[0] + (0.5f + 0.5f * v.pos[0] / v.pos[3]) * viewport[2];
+        const unsigned side = near(x, kNarrowLeft, 2) ? 1u : near(x, kNarrowRight, 2) ? 2u : 0u;
+        if (!side) continue;
+        const float y = viewport[1] + (0.5f - 0.5f * v.pos[1] / v.pos[3]) * viewport[3];
+        if (near(y, 0, 4)) scene_.pictureEdges |= side;
+        if (near(y, 297, 6) || near(y, kGuestHeight, 4)) scene_.pictureEdges |= side << 2;
+    }
+}
+
+// The battle screen's display: note its opacity for the forecast.
+void Renderer::watch_battle_hud(const DrawCall& d, const GxTextureDesc* tex) {
+    if (d.st.perspective) return;
+    const GxVertex* v = d.ev.verts.data();
+    const float* color = v->col[0];
+    GuestBox box;
+    // The gauges have a texture of their own, drawn before anything that
+    // belongs to them. The HP bars are its pieces at the top of the picture.
+    if (tex && is_texture(*tex, kGxRgb5a3, 600, 224)) {
+        scene_.battleHud = true;
+        if (guest_box(v, d.st, 4, box) && box.top < 60.f) {
+            scene_.hudAlpha = std::max(scene_.hudAlpha, color[3]);
+            hudTop_ = 17.f;  // the frame; its fill and digits sit lower
+        }
+    }
+    // The experience bar takes the forecast's place when the fight is over.
+    if (tex && is_texture(*tex, kGxCmpr, 304, 96)) scene_.expAlpha = std::max(scene_.expAlpha, color[3]);
+    // The scene fades in and out under a black picture drawn over the bars.
+    const size_t n = d.input_vertices();
+    const bool black = color[0] + color[1] + color[2] < 0.02f && color[3] > 0.f;
+    if (scene_.hudAlpha > 0.f && !d.traits.usedMaps && n <= 6 && black && guest_box(v, d.st, int(n), box) &&
+        box.left <= 4.f && box.right >= 600.f && box.top <= 4.f && box.bottom >= 440.f)
+        scene_.hudFade = 1.f - (1.f - scene_.hudFade) * (1.f - std::min(color[3], 1.f));
+}
+
+void Renderer::describe_batch(const DrawCall& d, SpriteBatch& batch) {
+    const GxRenderState& st = d.st;
+    const uint32_t maps = d.traits.usedMaps, stages = d.traits.stages;
+    const bool oneMap = maps && !(maps & (maps - 1)) && d.traits.nuv == 1 && stages <= 2;
+    const unsigned map = oneMap ? __builtin_ctz(maps) : 0;
+    if (oneMap && d.ev.efb_tex[map] < 0) batch.tex = &st.textures[map];
+    const GxTextureDesc* tex = batch.tex;
+    watch_battle_hud(d, tex);
+
+    const bool simple2d = stages <= 2 && !st.perspective && (!maps || tex);
+    batch.battle = scene_.battleHud && simple2d;
+    // A talk over a 3D scene (map or battle), not over a 4:3 backdrop.
+    batch.talk = scene_.mapDraws >= 32 && simple2d && st.viewport[2] > 1;
+    batch.talkPanel = batch.talk && (!maps || is_texture(*tex, kGxCmpr, 496, 152));
+    batch.windows = batch.talk && !scene_.battleHud && (scene_.windowCount || tex);
+    if (!tex || st.perspective) return;
+
+    const uint32_t w = tex->width, h = tex->height;
+    const uint8_t format = tex->format;
+    const bool only2d = !scene_.mapDraws && !scene_.multiStageDraws;
+    const bool scene3d = scene_.mapDraws && scene_.multiStageDraws;
+    const bool photoFormat =
+        format == kGxC4 || format == kGxC8 || format == kGxC14 || format == kGxRgba8 || format == kGxRgb5a3;
+    batch.hints.unitScreen = only2d && (scene_.outline || statsShown_);
+    batch.hints.font = format <= kGxIa8 && within(w, 32, 512) && within(h, 32, 512);
+    batch.hints.popup = scene3d && photoFormat && within(w, 60, 512) && within(h, 56, 512);
+    // Portraits of a talk and the tiles that animate them.
+    batch.hints.dialogue = format == kGxC8 && ((w == 192 && h == 128) || (within(w, 8, 48) && within(h, 8, 40)));
+    batch.sharpen = batch.hints.any();
+    // The sampler applies to the whole draw, so every quad has to qualify.
+    const size_t n = d.input_vertices();
+    if (batch.sharpen && d.ev.prim == GxPrim::Quads && n > 4) {
+        for (size_t i = 0; i + 3 < n && batch.sharpen; i += 4)
+            batch.sharpen = batch.rect.classify(&d.ev.verts[i], 4, st, *tex, batch.hints) != SpriteKind::Other;
+    }
+    batch.allKnown = batch.sharpen;
+}
+
+// One draw can carry a whole line of dialogue. Group glyph-size quads into
+// runs on one baseline; a run across the middle of the screen is text, not a
+// part of the display at a side, and stays where it is.
+void Renderer::find_centred_runs(const DrawCall& d, SpriteBatch& batch) const {
+    const size_t quads = d.input_vertices() / 4;
+    batch.hasRuns = batch.battle && d.ev.prim == GxPrim::Quads && quads >= 2 && quads <= SpriteBatch::kMaxRunQuads &&
+                    d.st.viewport[2] > 1;
+    if (!batch.hasRuns) return;
+    GuestBox boxes[SpriteBatch::kMaxRunQuads];
+    uint16_t order[SpriteBatch::kMaxRunQuads];  // glyphs by line, then from left to right
+    size_t count = 0;
+    for (size_t quad = 0; quad < quads; ++quad) {
+        batch.inCentredRun[quad] = false;
+        GuestBox& box = boxes[quad];
+        if (guest_box(&d.ev.verts[quad * 4], d.st, 4, box) && box.width() <= 40.f && box.height() <= 40.f)
+            order[count++] = (uint16_t)quad;
+    }
+    std::sort(order, order + count, [&](uint16_t a, uint16_t b) {
+        const float lineA = std::floor(boxes[a].top * 0.25f), lineB = std::floor(boxes[b].top * 0.25f);
+        return lineA != lineB ? lineA < lineB : boxes[a].left < boxes[b].left;
+    });
+    for (size_t first = 0, end; first < count; first = end) {
+        const float left = boxes[order[first]].left;
+        float right = boxes[order[first]].right;
+        for (end = first + 1; end < count; ++end) {
+            const GuestBox& box = boxes[order[end]];
+            const GuestBox& previous = boxes[order[end - 1]];
+            const bool sameLine =
+                std::abs(box.top - previous.top) <= 3.f && std::abs(box.bottom - previous.bottom) <= 3.f;
+            if (!sameLine || box.left - right > 16.f) break;
+            right = std::max(right, box.right);
+        }
+        if (end - first >= 2 && left < kGuestCentre && right > kGuestCentre)
+            for (size_t i = first; i < end; ++i) batch.inCentredRun[order[i]] = true;
+    }
+}
+
+// Battle display. Mid-size panels that stay in the middle (the dialogue box)
+// keep the small cells inside them. Full-screen layers (fades, backdrops) are
+// not panels.
+void Renderer::place_battle_quad(SpriteCell& cell, bool inCentredRun) {
+    const GuestBox& box = cell.box;
+    if (cell.shift == 0) {
+        uint32_t& count = panelCount_[panelFrame_];
+        if (box.width() > 208.f && box.width() < 533.f && within(box.height(), 24, 200) && count < kMaxPanels)
+            panels_[panelFrame_][count++] = box;
+        return;
+    }
+    if (inCentredRun) {
+        cell.shift = 0;
+        ++stats_.keptInRun;
+        return;
+    }
+    if (box.width() > 40.f || box.height() > 40.f) return;
+    for (uint32_t frame = 0; frame < 2; ++frame)
+        for (uint32_t i = 0; i < panelCount_[frame]; ++i) {
+            const GuestBox& panel = panels_[frame][i];
+            if (box.left >= panel.left - 1.f && box.right <= panel.right + 1.f && box.top >= panel.top - 1.f &&
+                box.bottom <= panel.bottom + 1.f) {
+                cell.shift = 0;
+                ++stats_.keptInPanel;
+                return;
+            }
+        }
+}
+
+// Talks on the map. The box at the top starts at the left, the one at the
+// bottom ends at the right. The background (drawn first) and the pieces of its
+// frame have fixed places; everything drawn inside one this frame (portrait,
+// name, text, arrow) moves with it.
+void Renderer::place_talk_quad(SpriteCell& cell, const GxVertex* v, bool panelCandidate) {
+    const GuestBox& box = cell.box;
+    const auto either = [](float x, float background, float frame) {
+        return near(x, background, 1.5f) || near(x, frame, 1.5f);
+    };
+    // Invisible boxes are drawn before a talk fades in: ignore them.
+    if (panelCandidate && box.width() >= 30.f && v->col[0][3] > 0.004f) {
+        if (either(box.top, 20, 22) && either(box.bottom, 138, 134) && either(box.left, 94.0f, 95.6f)) {
+            scene_.talkLeft = true;
+            scene_.talkLeftEnd = std::max(scene_.talkLeftEnd, box.right);
+        } else if (either(box.top, 316, 318) && either(box.bottom, 434, 430) && either(box.right, 514, 511)) {
+            scene_.talkRightStart = scene_.talkRight ? std::min(scene_.talkRightStart, box.left) : box.left;
+            scene_.talkRight = true;
+        }
+    }
+    // Text that scrolls out of the box is cut off by its scissor; it moves too.
+    if (scene_.talkLeft && box.left >= 67.f && box.right <= scene_.talkLeftEnd + 30.f && box.top >= -40.f &&
+        box.bottom <= 165.f) {
+        cell.shift = kMoveLeft;
+        ++talkQuads_;
+    } else if (scene_.talkRight && box.left >= scene_.talkRightStart - 30.f && box.right <= 551.f && box.top >= 285.f &&
+               box.bottom <= 488.f) {
+        cell.shift = kMoveRight;
+        ++talkQuads_;
+    }
+}
+
+// The box with Equip/Trade/Drop sits further in than the command list. Line
+// its right edge up with the weapon stats below it, unless it is tall enough
+// to reach the weapon triangle there.
+float Renderer::item_box_shift(const GuestBox& box, float shift) const {
+    if (!near(box.middle(), 409, 5) || box.width() >= 95.f) return shift;
+    bool besideList = false;
+    float limit = kGuestHeight;
+    for (uint32_t i = 0; i < scene_.windowCount; ++i) {
+        const SideWindow& window = scene_.windows[i];
+        if (window.kind == WindowKind::List && window.shift < 0.f) besideList = true;
+        if (window.kind == WindowKind::Triangle) limit = window.area.top + 12.f;
+    }
+    // It opens by growing from the middle: judge the full size.
+    constexpr float kFullWidth = 84.f;
+    const float fullHeight = box.height() * kFullWidth / std::max(box.width(), 1.f);
+    const float bottom = 0.5f * (box.top + box.bottom) + 0.5f * fullHeight + 8.f;
+    return besideList && bottom <= limit ? shift + 60.f : shift;
+}
+
+// Map windows move to the side of the screen they are on. A window draws its
+// background before its contents: recognise that by its texture and note the
+// area whose contents move along.
+void Renderer::note_window(const GuestBox& box, const GxVertex* v, const GxTextureDesc& tex) {
+    if (scene_.windowCount >= kMaxWindows) return;
+    const float middle = box.middle();
+    const float shift = near(middle, kGuestCentre, 40) ? 0.f : middle < kGuestCentre ? kMoveLeft : kMoveRight;
+    const auto is = [&](GxFormat format, uint32_t w, uint32_t h) { return is_texture(tex, format, w, h); };
+    struct Margin {
+        float left, right, top, bottom;
+    };
+    const auto add = [&](WindowKind kind, const Margin& m, float by) {
+        const GuestBox area{box.left - m.left, box.right + m.right, box.top - m.top, box.bottom + m.bottom};
+        scene_.windows[scene_.windowCount++] = SideWindow{area, kind, box.left, by};
+    };
+    // HP bars of a fight on the map. The shade behind each name comes first,
+    // then the frame; digits, fill and name follow.
+    const auto bar_at = [&](float top, float left, float right) {
+        return near(box.top, top, 40) && (near(box.left, left, 4) || near(box.left, right, 4));
+    };
+    if (is(kGxIa4, 176, 24)) {
+        if (bar_at(266, 134.5f, 340.7f)) add(WindowKind::FightBar, {12, 12, 2, 2}, shift);
+    } else if (is(kGxCmpr, 272, 80)) {
+        if (!bar_at(278, 100, 306.2f)) return;
+        add(WindowKind::FightBar, {2, 2, 2, 2}, shift);
+        scene_.fightAlpha = std::max(scene_.fightAlpha, v->col[0][3]);
+        hudTop_ = box.top;
+    } else if (is(kGxRgba8, 184, 32)) {  // command name: already at the side
+        add(WindowKind::Plain, {2, 2, 2, 2}, 0);
+    } else if (is(kGxCmpr, 112, 8)) {  // menu or item list
+        const WindowKind kind = box.left >= 0.f ? WindowKind::List : WindowKind::Plain;
+        add(kind, {9, 9, 14, 14}, item_box_shift(box, shift));
+    } else if (is(kGxCmpr, 264, 32)) {  // name bar above an item list
+        for (uint32_t i = scene_.windowCount; i-- > 0;) {
+            const SideWindow& list = scene_.windows[i];
+            if (list.kind != WindowKind::List || !near(list.area.middle(), middle, 8)) continue;
+            add(WindowKind::Plain, {2, 2, 4, 4}, list.shift);
+            break;
+        }
+    } else if (is(kGxCmpr, 264, 96)) {  // unit panel, portrait above it
+        add(WindowKind::Plain, {8, 20, 40, 6}, shift);
+    } else if (is(kGxCmpr, 272, 128)) {  // weapon stats
+        add(WindowKind::Plain, {4, 4, 4, 4}, shift);
+    } else if (is(kGxCmpr, 56, 56)) {  // weapon triangle
+        add(WindowKind::Triangle, {12, 12, 12, 12}, shift);
+    } else if (is(kGxCmpr, 168, 272)) {  // battle forecast
+        add(WindowKind::Plain, {8, 20, 4, 4}, shift);
+    } else if (is(kGxCmpr, 32, 40)) {
+        // Place name: the right end comes first, then the rest leftwards.
+        // Its right edge lines up with the talk box at the bottom right.
+        const bool end = box.top > 300.f && near(box.width(), 19.5f, 1.5f) && near(box.height(), 40, 2);
+        const bool known = scene_.windowCount && scene_.windows[scene_.windowCount - 1].kind == WindowKind::PlaceName;
+        if (end && !known)
+            add(WindowKind::PlaceName, {230, 2, 3, 3},
+                box.right > kGuestCentre ? std::round(576.f - box.right) : kMoveLeft);
+    }
+}
+
+void Renderer::place_window_quad(SpriteCell& cell, const GxVertex* v, const GxTextureDesc* tex) {
+    const GuestBox& box = cell.box;
+    if (tex) note_window(box, v, *tex);
+    // Damage numbers and other effects may fly over the HP bars without being part of them.
+    const bool barPiece = !tex || tex->format == kGxIa4 || (tex->format == kGxI4 && tex->width == 256) ||
+                          is_texture(*tex, kGxCmpr, 272, 80) || is_texture(*tex, kGxCmpr, 200, 32) ||
+                          is_texture(*tex, kGxCmpr, 208, 16);
+    const bool hand = tex && is_texture(*tex, kGxCmpr, 40, 40);
+    for (uint32_t i = scene_.windowCount; i-- > 0;) {
+        const SideWindow& window = scene_.windows[i];
+        const GuestBox& area = window.area;
+        if (window.kind == WindowKind::FightBar && !barPiece) continue;
+        const bool inside =
+            box.left >= area.left && box.right <= area.right && box.top >= area.top && box.bottom <= area.bottom;
+        // The pointing hand hangs over the left edge of its list.
+        const bool pointing = hand && window.kind == WindowKind::List && box.right > window.left - 12.f &&
+                              box.left < window.left + 12.f && box.top >= area.top - 20.f &&
+                              box.bottom <= area.bottom + 24.f;
+        if (inside || pointing) {
+            cell.shift = window.shift;
+            return;
+        }
+    }
+    // Any other box over the windows (a question, say) stays, and so does its text.
+    if (scene_.windowCount && scene_.windowCount < kMaxWindows && box.width() >= 90.f && box.width() < 560.f &&
+        box.height() >= 60.f && v->col[0][3] > 0.004f)
+        scene_.windows[scene_.windowCount++] = SideWindow{box, WindowKind::Plain, box.left, 0.f};
+}
+
+// Decide how a sprite is filtered, and move its edges if that needs it.
+void Renderer::sharpen_quad(DrawCall& d, SpriteBatch& batch, const GxVertex* v, int count) {
+    const GxTextureDesc& tex = *batch.tex;
+    SpriteRect& rect = batch.rect;
+    const SpriteKind kind = rect.classify(v, count, d.st, tex, batch.hints);
+    batch.align = false;
+    if (kind == SpriteKind::Other) {
+        batch.allKnown = false;
+        return;
+    }
+    batch.anyKnown = true;
+    const bool glyph = kind == SpriteKind::Glyph, photo = kind == SpriteKind::Popup;
+    const bool whole = rect.whole(tex, .001f);
+    d.text |= glyph;
+    batch.photo |= photo;
+    batch.align = glyph || (photo && !whole);
+    if (glyph || photo) {
+        // Average the texels only when the source rectangle ends between texels.
+        for (int axis = 0; axis < 2; ++axis) {
+            const float size = axis ? tex.height * tex.uv_t : tex.width * tex.uv_s;
+            if (!whole_number(rect.uvStart[axis] * size / v->uv[0][2]) || !whole_number(rect.texels[axis]))
+                batch.wholeTexels = false;
+        }
+    } else {
+        // The base of a portrait and the tiles over it need the same filter, or
+        // the pixels behind the moving tiles show.
+        d.portrait = true;
+        // Portraits must fill their texture, or neighbouring tiles would bleed in.
+        if (tex.format != kGxC8 || !whole) batch.wholeTexels = false;
+    }
+    if (kind == SpriteKind::Face) ++batch.faceTiles;
+    // Eye and mouth tiles fill holes in the base portrait, which is drawn after
+    // them. With an edge within the rasteriser's precision of a pixel centre,
+    // neither covered a 1 px column. Grown by 1/16 px, the opaque base hides the rest.
+    const bool base = tex.width == 192 && tex.height == 128;
+    batch.grow = kind == SpriteKind::Dialogue && count == 4 && !base;
+    if (batch.grow) ++grownTiles_;
+    report_sprite(kind, rect, tex);
+    if (batch.align) {
+        rect.align_pixels(native_grid(resIndex_), batch.cell.shift, d.st, v->pos[3]);
+        report_aligned(rect, tex);
+    }
+    batch.cell.clampUv = false;
+}
+
+void Renderer::prepare_quad(DrawCall& d, SpriteBatch& batch, size_t first, int count) {
+    const GxVertex* v = &d.ev.verts[first];
+    SpriteCell& cell = batch.cell;
+    cell.fit(v, d.st, batch.tex, batch.battle, count);
+    if (batch.battle && cell.hasBox) place_battle_quad(cell, batch.hasRuns && batch.inCentredRun[first / 4]);
+    if (batch.talk && (cell.hasBox || guest_box(v, d.st, count, cell.box))) {
+        place_talk_quad(cell, v, batch.talkPanel);
+        if (batch.windows && cell.shift == 0) place_window_quad(cell, v, batch.tex);
+    }
+    batch.grow = false;
+    if (batch.sharpen) sharpen_quad(d, batch, v, count);
+    if (cell.clampUv) ++scene_.clampedCells;
+    if (cell.shift < 0) {
+        batch.shiftLeft = (int)cell.shift;
+        ++scene_.movedLeft;
+    }
+    if (cell.shift > 0) {
+        batch.shiftRight = (int)cell.shift;
+        ++scene_.movedRight;
+    }
+}
+
+// Position f32x4, two colours unorm8x4, then the texture coordinate sets f32x3.
+void Renderer::write_vertex(const DrawCall& d, const SpriteBatch& batch, const GxVertex& v, uint8_t* out) const {
+    const SpriteCell& cell = batch.cell;
+    const SpriteRect& rect = batch.rect;
+    const float* viewport = d.st.viewport;
+    float pos[4] = {v.pos[0], v.pos[1], v.pos[2], v.pos[3]};
+    if (batch.align)
+        for (int j = 0; j < 2; ++j) pos[j] += rect.snap[j][v.pos[j] == rect.edge[j] ? 0 : 1];
+    if (batch.grow) {
+        const NativeGrid grid = native_grid(resIndex_);
+        const float x = 2.f * pos[3] * (kGuestWidth / grid.w) / (16.f * viewport[2]);
+        const float y = 2.f * pos[3] * (kGuestHeight / grid.h) / (16.f * viewport[3]);
+        pos[0] += v.pos[0] == rect.edge[0] ? -x : x;
+        pos[1] += v.pos[1] == rect.edge[1] ? y : -y;
+    }
+    if (cell.shift != 0) pos[0] += 2.f * cell.shift * pos[3] / viewport[2];
+    std::memcpy(out, pos, 16);
+    for (int k = 0; k < 4; k++) out[16 + k] = color_byte(v.col[0][k]);
+    for (int k = 0; k < 4; k++) out[20 + k] = color_byte(v.col[1][k]);
+    const uint32_t nuv = d.traits.nuv;
+    std::memcpy(out + 24, v.uv, 12 * nuv);
+    if (cell.clampUv && nuv) {
+        const float uv[2] = {std::clamp(v.uv[0][0], cell.uvLow[0], cell.uvHigh[0]),
+                             std::clamp(v.uv[0][1], cell.uvLow[1], cell.uvHigh[1])};
+        std::memcpy(out + 24, uv, 8);
+    }
+}
+
+void Renderer::upload_sprite_vertices(Slot& s, DrawCall& d) {
+    uint8_t* out = s.cpu + kVtxOff + s.vtxUsed;
+    s.vtxUsed += (d.vertex_bytes() + 15) & ~15u;
+    SpriteBatch batch;
+    describe_batch(d, batch);
+    find_centred_runs(d, batch);
+    const std::vector<GxVertex>& verts = d.ev.verts;
+    const auto put = [&](size_t index) {
+        write_vertex(d, batch, verts[index], out);
+        out += d.stride;
+    };
+    if (d.ev.prim == GxPrim::Quads) {
+        for (size_t quad = 0; quad + 3 < verts.size(); quad += 4) {
+            if (batch.any()) prepare_quad(d, batch, quad, 4);
+            for (int corner : {0, 1, 2, 0, 2, 3}) put(quad + corner);
+        }
+    } else {
+        const bool strip = d.ev.prim == GxPrim::TriangleStrip || d.ev.prim == GxPrim::TriangleFan;
+        const bool twoTriangles = d.ev.prim == GxPrim::Triangles && d.vertexCount == 6 && !d.st.perspective;
+        if (batch.any() && strip && d.vertexCount == 4) prepare_quad(d, batch, 0, 4);
+        else if (batch.any() && twoTriangles) prepare_quad(d, batch, 0, 6);
+        for (size_t i = 0; i < d.vertexCount; i++) put(i);
+    }
+
+    d.sharp = batch.anyKnown && batch.allKnown;
+    const int setting = (d.text ? menu_state().text : menu_state().ui).load();
+    d.areaFilter = d.sharp && !d.portrait && batch.wholeTexels && setting == 0;
+    if (batch.photo && d.areaFilter) ++stats_.photoDraws;
+    if (d.sharp) scene_.faceTiles += batch.faceTiles;
+    // The scissor of a window moves with it. One over the full width stays.
+    const int shiftLeft = batch.shiftLeft ? batch.shiftLeft : batch.shiftRight;
+    const int shiftRight = batch.shiftRight ? batch.shiftRight : batch.shiftLeft;
+    if ((shiftLeft || shiftRight) && (d.left > 0 || d.right < 607)) {
+        const NativeGrid grid = native_grid(resIndex_);
+        d.pixelLeft = grid.x(std::clamp(d.left + shiftLeft, 0, 607));
+        d.pixelRight = grid.x(std::clamp(d.right + 1 + shiftRight, 1, 608)) - 1;
+    }
+}
+
+}  // namespace fepor_nx

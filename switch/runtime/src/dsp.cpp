@@ -162,8 +162,8 @@ void Dsp::Impl::aram_dma(uint8_t* ram, size_t ram_len) {
     const uint32_t cnt = raw_read(AR_DMA_CNT, 4);
     const size_t len = cnt & 0x7FFFFFFF;
     if (trace) {
-        log_printf("dsp: aram dma %s main %#zx aram %#zx len %#zx\n",
-                     (cnt >> 31) != 0 ? "aram->main" : "main->aram", mm, ar, len);
+        log_printf("dsp: aram dma %s main %#zx aram %#zx len %#zx\n", (cnt >> 31) != 0 ? "aram->main" : "main->aram",
+                   mm, ar, len);
     }
     const size_t room_aram = aram.size() - ar;
     const size_t room_ram = mm < ram_len ? ram_len - mm : 0;
@@ -180,13 +180,9 @@ void Dsp::Impl::aram_dma(uint8_t* ram, size_t ram_len) {
 Dsp::Dsp() : impl_(std::make_unique<Impl>()) {}
 Dsp::~Dsp() = default;
 
-void Dsp::tick(uint32_t rate) {
-    impl_->tick_at(rate, now_ns());
-}
+void Dsp::tick(uint32_t rate) { impl_->tick_at(rate, now_ns()); }
 
-void Dsp::tick_at(uint32_t rate, uint64_t now_ns) {
-    impl_->tick_at(rate, now_ns);
-}
+void Dsp::tick_at(uint32_t rate, uint64_t now_ns) { impl_->tick_at(rate, now_ns); }
 
 void Dsp::drain_audio(const uint8_t* ram, AudioSink* sink) {
     Impl& s = *impl_;
@@ -234,10 +230,11 @@ void Dsp::drain_audio(const uint8_t* ram, AudioSink* sink) {
 
 bool Dsp::interrupt_pending() const {
     const uint16_t c = impl_->control;
-    return ((c & (1u << 3)) != 0 && (c & (1u << 4)) != 0) ||
-           ((c & (1u << 5)) != 0 && (c & (1u << 6)) != 0) ||
+    return ((c & (1u << 3)) != 0 && (c & (1u << 4)) != 0) || ((c & (1u << 5)) != 0 && (c & (1u << 6)) != 0) ||
            ((c & (1u << 7)) != 0 && (c & (1u << 8)) != 0);
 }
+
+bool Dsp::audio_due() const { return (impl_->control & (CR_AIDINT | 1u << 4)) == (CR_AIDINT | 1u << 4); }
 
 uint32_t Dsp::read(uint32_t off, uint32_t size) {
     Impl& s = *impl_;

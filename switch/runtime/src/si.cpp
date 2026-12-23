@@ -61,12 +61,9 @@ enum class Motor : uint8_t { Stop = 0, Rumble = 1, Hard = 2 };
 
 const char* motor_name(Motor m) {
     switch (m) {
-        case Motor::Rumble:
-            return "rumble";
-        case Motor::Hard:
-            return "hard stop";
-        default:
-            return "stop";
+        case Motor::Rumble: return "rumble";
+        case Motor::Hard: return "hard stop";
+        default: return "stop";
     }
 }
 
@@ -74,15 +71,9 @@ const char* motor_name(Motor m) {
 bool decode_motor(uint8_t cmd, uint8_t motor, Motor& out) {
     if (cmd != 0x40) return false;
     switch (motor & 3) {
-        case 1:
-            out = Motor::Rumble;
-            break;
-        case 2:
-            out = Motor::Hard;
-            break;
-        default:
-            out = Motor::Stop;
-            break;
+        case 1: out = Motor::Rumble; break;
+        case 2: out = Motor::Hard; break;
+        default: out = Motor::Stop; break;
     }
     return true;
 }
@@ -106,8 +97,8 @@ uint32_t get_be32(const uint8_t* b) {
 }
 
 bool same_pad(const PadState& a, const PadState& b) {
-    return a.buttons == b.buttons && a.sx == b.sx && a.sy == b.sy && a.cx == b.cx && a.cy == b.cy &&
-           a.lt == b.lt && a.rt == b.rt;
+    return a.buttons == b.buttons && a.sx == b.sx && a.sy == b.sy && a.cx == b.cx && a.cy == b.cy && a.lt == b.lt &&
+           a.rt == b.rt;
 }
 
 bool env_has(const char* key) {
@@ -300,8 +291,8 @@ struct Si::Impl {
         const Motor old = motor;
         motor = m;
         if (trace_rumble && old != m) {
-            log_printf("rumble: retrace %llu SI motor %s -> %s\n", (unsigned long long)frame,
-                         motor_name(old), motor_name(m));
+            log_printf("rumble: retrace %llu SI motor %s -> %s\n", (unsigned long long)frame, motor_name(old),
+                       motor_name(m));
         }
     }
 
@@ -456,9 +447,7 @@ void Si::set_pad(const PadState& p) {
     impl_->update_live(p);
 }
 
-void Si::retrace(uint64_t frame) {
-    impl_->retrace(frame);
-}
+void Si::retrace(uint64_t frame) { impl_->retrace(frame); }
 
 bool Si::interrupt_pending() const {
     const uint32_t csr = impl_->csr;
@@ -466,12 +455,8 @@ bool Si::interrupt_pending() const {
            ((csr & CSR_RDSTINT) != 0 && (csr & CSR_RDSTINTMSK) != 0);
 }
 
-uint32_t Si::read(uint32_t off, uint32_t size) {
-    return impl_->read_reg(off, size);
-}
+uint32_t Si::read(uint32_t off, uint32_t size) { return impl_->read_reg(off, size); }
 
-void Si::write(uint32_t off, uint32_t value, uint32_t size) {
-    impl_->write_reg(off, value, size);
-}
+void Si::write(uint32_t off, uint32_t value, uint32_t size) { impl_->write_reg(off, value, size); }
 
 }  // namespace fepor::rt

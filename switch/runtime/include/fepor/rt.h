@@ -27,10 +27,10 @@ inline constexpr size_t kRamSlack = 64;
 inline constexpr size_t kAramSize = 0x01000000;  // 16 MiB ARAM
 
 // Context::spr slots the runtime and generated code share (abi.rs, hle.rs).
-inline constexpr int kSprPollPc = 1020;    // loop head for a resumed thread
-inline constexpr int kSprResumePc = 1021;  // resume entry address
-inline constexpr int kSprUnwind = 1022;    // nonzero while JIT frames unwind
-inline constexpr int kSprHleStatus = 1023; // OSLoadContext result (1 = unwound by interrupt)
+inline constexpr int kSprPollPc = 1020;     // loop head for a resumed thread
+inline constexpr int kSprResumePc = 1021;   // resume entry address
+inline constexpr int kSprUnwind = 1022;     // nonzero while JIT frames unwind
+inline constexpr int kSprHleStatus = 1023;  // OSLoadContext result (1 = unwound by interrupt)
 
 // ---- fatal error (abi.cpp)
 [[noreturn]] void die(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -42,10 +42,10 @@ int clock_milli();
 void clock_set_milli(int milli);
 // Cheap monotonic clock in nanoseconds for coarse profiling only (no mutex, no guest-speed scaling).
 uint64_t profile_ns();
-/// V7: log the calling host thread's current core, ideal core and affinity
+/// log the calling host thread's current core, ideal core and affinity
 /// mask once (no-op off the console). Shows whether threads share a core.
 void log_thread_core(const char* name);
-/// V8: pin the calling host thread to one application core (0..2) and, when
+/// pin the calling host thread to one application core (0..2) and, when
 /// prio >= 0, set its priority; then log the result. No-op off the console.
 void pin_thread(const char* name, int core, int prio);
 
@@ -66,11 +66,11 @@ struct GuestPerf {
     uint32_t drain(uint32_t* dst) {
         const uint32_t i = read.load(std::memory_order_relaxed);
         const uint32_t n = written.load(std::memory_order_acquire) - i;
-        for (uint32_t j=0; j<n; ++j) dst[j] = lr[(i+j) % capacity];
+        for (uint32_t j = 0; j < n; ++j) dst[j] = lr[(i + j) % capacity];
         read.store(i + n, std::memory_order_release);
         return n;
     }
-    std::atomic<uint64_t> gx_feed_ns{0};  // GX FIFO decode (Hw::flush_fifo -> Gx::feed)
+    std::atomic<uint64_t> gx_feed_ns{0};     // GX FIFO decode (Hw::flush_fifo -> Gx::feed)
     std::atomic<uint64_t> flush_wait_ns{0};  // guest waits in flush_pending for the GX worker
 };
 extern GuestPerf g_guest_perf;
@@ -113,10 +113,10 @@ enum class GxPrim { Quads, Triangles, TriangleStrip, TriangleFan, Lines, LineStr
 // 144 bytes per vertex twice. Unused texture coordinate sets are explicitly
 // set to (0, 0, 1) by the decoder.
 struct GxVertex {
-    GxVertex() {}    // no zero-fill when a vector grows; the decoder writes every field
-    float pos[4];    // clip x, y, depth * w, w
-    float col[2][4]; // channel colours (r, g, b, a)
-    float uv[8][3];  // texture coordinate sets (s, t, q)
+    GxVertex() {}     // no zero-fill when a vector grows; the decoder writes every field
+    float pos[4];     // clip x, y, depth * w, w
+    float col[2][4];  // channel colours (r, g, b, a)
+    float uv[8][3];   // texture coordinate sets (s, t, q)
 };
 struct GxTevStage {
     uint32_t color_env = 0, alpha_env = 0;
@@ -125,7 +125,7 @@ struct GxTevStage {
 struct GxTextureDesc {
     uint32_t addr = 0, width = 0, height = 0;
     uint8_t format = 0, wrap_s = 0, wrap_t = 0, mag_linear = 0, min_linear = 0;
-    // V9: GX mip filtering. mip_mode 0 none, 1 nearest level, 2 linear between
+    // GX mip filtering. mip_mode 0 none, 1 nearest level, 2 linear between
     // levels (TX_SETMODE0 min filter bits 5-6); max_lod in 1/16 levels (TX_SETMODE1).
     uint8_t mip_mode = 0, max_lod = 0;
     float uv_s = 1.0f, uv_t = 1.0f;  // GX SU/TS manual texcoord scale over texture size
@@ -144,7 +144,7 @@ struct GxFog {
     bool on() const { return a[3] != 0.0f; }
 };
 struct GxRenderState {
-    uint32_t serial = 0;    // equal serials mean equal contents
+    uint32_t serial = 0;  // equal serials mean equal contents
     uint32_t num_tev_stages = 0, num_tex_gens = 0, num_colors = 0;
     uint32_t used_tex = 0;  // bit m: texture map m is sampled by a TEV stage
     uint8_t nuv = 0;        // texture coordinate sets the TEV stages read (max texcoord + 1)
@@ -155,8 +155,8 @@ struct GxRenderState {
     uint8_t konst[4][4] = {};
     uint32_t alpha_compare = 0, z_mode = 0, blend_mode = 0, constant_alpha = 0;
     bool color_update = false, alpha_update = false;
-    uint32_t pe_control = 0;  // V13: BP 0x43 (bits 0-2 EFB pixel format: 0 RGB8_Z24, 1 RGBA6_Z24, 2 RGB565_Z16)
-    bool wide2d = false;  // V37: the 16:9 patch's 2D projection, x from -101.3 to 752 instead of 0 to 640
+    uint32_t pe_control = 0;  // BP 0x43 (bits 0-2 EFB pixel format: 0 RGB8_Z24, 1 RGBA6_Z24, 2 RGB565_Z16)
+    bool wide2d = false;      // the 16:9 patch's 2D projection, x from -101.3 to 752 instead of 0 to 640
     int32_t scissor[4] = {0, 0, 0, 0};
     float viewport[6] = {0, 0, 0, 0, 0, 0};
     GxFog fog;
@@ -168,13 +168,13 @@ struct MapUniform {
     float pm[3][4], nm[3][4], proj[4][4], depth[4], mat[4], amb[4], flags[4], second[4];
     float lp[8][4], lc[8][4], tex[5][3][4], info[5][4];
 };
-static_assert(sizeof(MapUniform)==51*16);
+static_assert(sizeof(MapUniform) == 51 * 16);
 struct MapPacket {
     // Unmerged strips can exceed 80 vertices. Merged batches still
     // stop at 64 because the repeated-vertex mask has 64 bits.
-    static constexpr size_t limit=96;
+    static constexpr size_t limit = 96;
     MapUniform u{};
-    uint32_t count=0;
+    uint32_t count = 0;
     uint8_t bytes[limit][24];
 };
 inline std::atomic<bool> gpuMapEnabled{false};
@@ -192,7 +192,7 @@ struct GxCopyEfb {
     bool to_xfb = false, clear = false, half_scale = false;
     uint8_t format = 0, intensity = 0;
     bool color_update = false, alpha_update = false, z_update = false;
-    uint32_t pe_control = 0;  // V13: BP 0x43 at the copy
+    uint32_t pe_control = 0;  // BP 0x43 at the copy
     uint8_t clear_color[4] = {0, 0, 0, 0};
     uint32_t clear_z = 0;
 };
@@ -273,8 +273,8 @@ private:
 
 // Load the DOL and boot environment into RAM (boot.rs); returns false with a message on error.
 bool boot_machine(Machine& m, Disc& disc, uint32_t* entry, std::string* err);
-bool reboot_machine(Machine& m, Disc& disc, uint32_t* entry, std::string* err);  // V37: soft reset
-/// V33: leave out the logo screens. Call after boot_machine.
+bool reboot_machine(Machine& m, Disc& disc, uint32_t* entry, std::string* err);  // soft reset
+/// leave out the logo screens. Call after boot_machine.
 void skip_logos(Machine& m);
 
 // ---- SI (si.cpp)
@@ -308,7 +308,7 @@ public:
     MemCard& operator=(const MemCard&) = delete;
     // Open a Dolphin .raw card (created blank when the file does not exist).
     bool open(const std::string& path, size_t default_mbit, std::string* err);
-    // V37: a card made of the .gci files in a folder; saves of other games are left alone.
+    // A card made of the .gci files in a folder; saves of other games are left alone.
     bool open_folder(const std::string& dir, const char* game, std::string* err);
     // A fresh card in memory (tests).
     bool create_blank(size_t mbit, std::string* err);
@@ -388,6 +388,7 @@ public:
     void tick(uint32_t rate);
     void tick_at(uint32_t rate, uint64_t now_ns);
     void drain_audio(const uint8_t* ram, AudioSink* sink);
+    bool audio_due() const;  // an audio interrupt waits for the game
     bool interrupt_pending() const;
     uint32_t read(uint32_t off, uint32_t size);
     void write(uint32_t off, uint32_t value, uint32_t size, uint8_t* ram);
@@ -412,12 +413,12 @@ public:
     void lc_dma(uint32_t mem, uint32_t lc, size_t blocks, bool load, uint8_t* ram);
     void pump_audio(const uint8_t* ram);
     void attach_disc(Disc* disc);
-    /// V38: graphics commands handed over so far (guest thread), and whether
+    /// graphics commands handed over so far (guest thread), and whether
     /// the GX worker has decoded that many (any thread).
     uint32_t gx_ticket();
     bool gx_decoded(uint32_t ticket);
     bool disc_loading() const;
-    void reset();  // V37: power-on register state; keeps the card, controller, disc and sinks
+    void reset();  // power-on register state; keeps the card, controller, disc and sinks
     void insert_card(int slot, MemCard card);
     void set_language(uint8_t code);
     void set_pad(const PadState& p);
@@ -470,14 +471,14 @@ struct ParkToken {
 /// threads and the renderer thread writing one log file; newlib stdio is not
 /// safe for that, so every runtime and renderer message goes through here.
 void log_printf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
-void log_async_start();  // V29: from here on a background thread does the SD writes
+void log_async_start();  // from here on a background thread does the SD writes
 void log_flush();        // write everything pending now (exit and fatal paths)
-// V30: display refresh times, so the emulated video interrupt can follow the screen.
+// Display refresh times, so the emulated video interrupt can follow the screen.
 // Renderer: how full the display queue is after a frame (1 full, 0 good, -1 thin).
 void display_level(int level, uint64_t ns);
-void display_movie(uint64_t ns);                       // a movie frame was decoded: keep the original rate
+void display_movie(uint64_t ns);                         // a movie frame was decoded: keep the original rate
 uint64_t display_next_vi(uint64_t at, uint64_t period);  // guest thread: next video interrupt after `at`
-void log_crash_dump();   // lock-free flush for the crash handler
+void log_crash_dump();                                   // lock-free flush for the crash handler
 
 void sched_init(fepor::Context* main_ctx);
 int sched_current();
@@ -512,7 +513,7 @@ fepor::HostFn abi_find_function(uint32_t target);
 void intr_poll(fepor::Context* c);
 // Run a generated function; true when the host stack was unwound (fepor::Unwind).
 bool hle_run(fepor::HostFn f, fepor::Context* c);
-// V37 soft reset. guest_run() runs the game from its entry point and starts it
+// Soft reset. guest_run() runs the game from its entry point and starts it
 // again whenever the game calls OSResetSystem; reboot reloads RAM and returns the
 // entry point (0: failed). request_soft_reset() presses the console's reset
 // button: the game itself then stops its sound and picture and resets, waiting

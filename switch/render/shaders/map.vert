@@ -28,11 +28,11 @@ layout(std140,binding=0) uniform MapBlock {
     vec4 pm[3], nm[3], proj[4], depth, mat, amb, flags, second;
     vec4 lp[8], lc[8], tex[15], info[5];
 } V;
-// V36 fog. GX: f = A / (B - z) * range(x) - C, with z = zw / w. Three terms that are
+// Fog. GX: f = A / (B - z) * range(x) - C, with z = zw / w. Three terms that are
 // linear in clip space travel in the unused fourth component of the first three
 // texture coordinates: distance = x / y and range offset = z / w ratios, formed per
 // pixel by apply_fog() in tools/embed_shaders.py, the way projected textures are.
-// V33-V35 used two locations of their own, which looked wrong on the console.
+// (Two locations of their own come out wrong on the console.)
 #ifdef FOG
 void write_fog(float zw, float w, float sx)
 {

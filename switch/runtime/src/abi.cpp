@@ -19,13 +19,9 @@ std::atomic<fepor::Context*> g_current{nullptr};
 
 }  // namespace
 
-void abi_set_current(fepor::Context* c) {
-    g_current.store(c, std::memory_order_relaxed);
-}
+void abi_set_current(fepor::Context* c) { g_current.store(c, std::memory_order_relaxed); }
 
-fepor::Context* abi_current() {
-    return g_current.load(std::memory_order_relaxed);
-}
+fepor::Context* abi_current() { return g_current.load(std::memory_order_relaxed); }
 
 fepor::HostFn abi_find_function(uint32_t target) {
     // Direct-mapped cache in front of the sorted table: indirect calls and calls
@@ -103,9 +99,7 @@ fepor::HostFn fepor_lookup(uint32_t from, uint32_t target) {
     return fn;
 }
 
-[[noreturn]] void fepor_trap(fepor::Context*, uint32_t addr) {
-    fepor::rt::die("trap at %08x", addr);
-}
+[[noreturn]] void fepor_trap(fepor::Context*, uint32_t addr) { fepor::rt::die("trap at %08x", addr); }
 
 void fepor_syscall(fepor::Context*, uint32_t addr) {
     // The only guest user is the SDK's instruction-cache flush: nothing to do for recompiled code.
@@ -149,7 +143,7 @@ uint32_t fepor_mfdec() {
 }
 
 uint32_t fepor_hw_read(uint32_t ea, int size) {
-    // V7: locked-cache scratch (skinning, GX) before device decoding.
+    // Locked-cache scratch (skinning, GX) before device decoding.
     if (const uint8_t* p = fepor::lc_ptr(ea, (uint32_t)size)) return fepor::lc_load(p, (uint32_t)size);
     return fepor::rt::machine().hw.read(ea, (uint32_t)size);
 }

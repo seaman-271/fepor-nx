@@ -42,19 +42,14 @@ struct Ai::Impl {
 Ai::Ai() : impl_(std::make_unique<Impl>()) {}
 Ai::~Ai() = default;
 
-uint64_t Ai::rate() const {
-    return impl_->rate();
-}
+uint64_t Ai::rate() const { return impl_->rate(); }
 
 uint32_t Ai::read(uint32_t off) {
     Impl& s = *impl_;
     switch (off) {
-        case AICR:
-            return s.control;
-        case AISCNT:
-            return s.counter();
-        default:
-            return s.regs[(off / 4) & 7];
+        case AICR: return s.control;
+        case AISCNT: return s.counter();
+        default: return s.regs[(off / 4) & 7];
     }
 }
 

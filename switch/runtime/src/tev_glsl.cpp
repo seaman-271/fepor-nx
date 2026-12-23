@@ -91,9 +91,7 @@ std::string alpha_arg(uint32_t code, const GxTevStage& st) {
     }
 }
 
-std::string compare(bool gt, const std::string& a, const std::string& b) {
-    return a + (gt ? " > " : " == ") + b;
-}
+std::string compare(bool gt, const std::string& a, const std::string& b) { return a + (gt ? " > " : " == ") + b; }
 
 // Alpha test comparison against the reference expression `ref` (tev.rs::cmp_fn).
 std::string alpha_cmp(uint32_t mode, const char* ref) {
@@ -304,10 +302,10 @@ std::string tev_glsl_frag(const GxRenderState& s) {
         o += "    float aq = floor(prev.a * 255.0 + 0.5);\n";
         o += "    bool t0 = " + alpha_cmp(c0, "u.atest.x") + ";\n";
         o += "    bool t1 = " + alpha_cmp(c1, "u.atest.y") + ";\n";
-        const char* pass = logic == 0 ? "(t0 && t1)"
-                            : logic == 1 ? "(t0 || t1)"
-                            : logic == 2 ? "(t0 != t1)"
-                                         : "(t0 == t1)";
+        const char* pass = logic == 0   ? "(t0 && t1)"
+                           : logic == 1 ? "(t0 || t1)"
+                           : logic == 2 ? "(t0 != t1)"
+                                        : "(t0 == t1)";
         o += std::string("    if (!") + pass + ") discard;\n";
         o += "  }\n";
     }

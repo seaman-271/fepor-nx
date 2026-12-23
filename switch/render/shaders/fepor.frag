@@ -68,7 +68,7 @@ float pick4(vec4 v, int s)
     return v.w;
 }
 
-// V19: tools/embed_shaders.py builds specialised copies of this file by
+// tools/embed_shaders.py builds specialised copies of this file by
 // defining SPEC with the TEV configuration as constants (see render/tev_spec.h):
 // kSwaps, SPEC_AC0/SPEC_AC1/SPEC_LOGIC and SPEC_STAGES (one tev_stage() call
 // per stage with literal arguments). Every branch on them then folds away.

@@ -64,7 +64,7 @@ uint32_t fepor_mftb(uint32_t tbr);
 uint32_t fepor_mfdec(void);
 void fepor_mtdec(uint32_t value);
 void fepor_lc_dma(fepor::Context* c);
-/// V7: host copy of the 16 KiB locked cache at 0xE0000000 (guest byte order),
+/// Host copy of the 16 KiB locked cache at 0xE0000000 (guest byte order),
 /// set by the runtime before guest code runs. fepor_hw_read/fepor_hw_write
 /// serve it first; the battle skinning loop reaches it inline.
 extern uint8_t* fepor_lc;
@@ -102,7 +102,7 @@ inline void hw_write(uint32_t ea, uint32_t value, int size) { fepor_hw_write(ea,
 inline bool in_ram(uint32_t ea) { return (ea & 0x3FFFFFFF) < kRamSize; }
 inline uint8_t* host_ptr(uint8_t* m, uint32_t ea) { return m + (ea & 0x3FFFFFFF); }
 
-// V7 locked-cache window. Same bounds as Hw::read/Hw::write (full address,
+// Locked-cache window. Same bounds as Hw::read/Hw::write (full address,
 // no mirror mask): an access that would cross the end keeps the device path,
 // which reports it. The generic ld*/st* helpers stay unchanged (inlined in
 // every generated function; extra branches there grow the code by ~25%).
