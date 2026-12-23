@@ -45,7 +45,7 @@ try {
   for (let shot = false; ;) {
     await page.waitForTimeout(2000);
     const now = await page.evaluate(() => `${document.querySelector('#stages .now')?.textContent}: ${document.querySelector('#status').textContent}`);
-    if (now.split(',')[0] !== last) console.log(now);
+    if (now.split(',')[0] !== last && /of\s/.test(now)) console.log(now);
     last = now.split(',')[0];
     if (!shot && /^Compile: [1-9]/.test(now)) {
       await page.screenshot({ path: join(out, 'building.png') });

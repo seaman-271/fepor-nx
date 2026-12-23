@@ -102,7 +102,8 @@ try {
   }
 
   // libnx's linker script, changed for LLD: it wants the TLS segment to be named, it would store
-  // the zeroes of .main.tls (and so of .bss) in the file, and it cannot read two unused lines.
+  // the zeroes of .main.tls (and so of .bss) in the file, it has a second kind of .relr section, and
+  // it cannot read two unused lines.
   let script = readFileSync(join(dkp, 'libnx/switch.ld'), 'utf8');
   for (const [from, to] of [
     [/^\s*SORT\(CONSTRUCTORS\)\n/m, ''],
@@ -110,6 +111,7 @@ try {
     [/^(\s*)dyn(\s+)PT_DYNAMIC;\n/m, '$&$1tls$2PT_TLS;\n'],
     [/(\.tdata :\s*\{[^}]*\} :data)/, '$1 :tls'],
     [/(\.tbss :\s*\{[^}]*\} :data)/, '$1 :tls'],
+    [/\*\(\.relr\.\*\)/, '*(.relr.dyn)'],
     [/(\.main\.tls ALIGN\(.*\)) :/, '$1 (NOLOAD) :'],
   ]) {
     if (!from.test(script)) throw new Error(`switch.ld has changed: ${from}`);
@@ -138,7 +140,7 @@ print(json.dumps([[0x80000000 | int(a, 16) & 0xFFFFFF, v] for a, v in lines] + [
   files.set('/info.json', Buffer.from(JSON.stringify({
     objects: names,
     compile,
-    backend: [...target.filter((a) => !a.startsWith('-std')), '-O3', '-funroll-loops', '-ffunction-sections', '-fdata-sections'],
+    backend: [...target.filter((a) => !a.startsWith('-std')), ...generic.filter((a) => a !== '-flto=thin')],
     gecko,
     link: {
       before: ['-m', 'aarch64elf', '-T', lib('switch.ld'), '-pie', '--no-dynamic-linker', '--gc-sections', '-z', 'text', '-z', 'now',

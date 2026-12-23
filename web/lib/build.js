@@ -101,10 +101,10 @@ export async function buildNro({ dol, kit, jobs, signal, report, verify = true }
 
   // Compile. functions.h goes along with every unit.
   const objects = new Map(pick(files, (name) => name.startsWith('/obj/')));
-  const headers = pick(files, (name) => name.startsWith('/include/'));
+  const headers = pick(files, (name) => /^\/(usr\/)?include\//.test(name));
   const shared = ['/gen/functions.h', units.get('functions.h')];
   const sources = [...units].filter(([name]) => name.endsWith('.cpp'));
-  report('compile', 0);
+  report('compile', 0, `0 of ${sources.length}`);
   await pool.all(
     sources.map(([name, data]) => {
       const object = `/obj/gen/${name.replace('.cpp', '.o')}`;
@@ -121,7 +121,7 @@ export async function buildNro({ dol, kit, jobs, signal, report, verify = true }
   );
 
   // Link the summaries: what each module may take from which others.
-  report('optimise', 0);
+  report('optimise', 0, 'reading the summaries');
   const libraries = pick(files, (name) => name.startsWith('/lib/'));
   const names = [...info.objects, ...sources.map(([name]) => `/obj/gen/${name.replace('.cpp', '.o')}`).sort()];
   const link = (inputs, extra) => ['ld.lld', ...info.link.before, ...inputs, ...info.link.after, ...extra];
@@ -134,6 +134,7 @@ export async function buildNro({ dol, kit, jobs, signal, report, verify = true }
   const text = (data) => new TextDecoder().decode(data);
   const modules = text(index.get('/obj/list')).split('\n').filter(Boolean);
 
+  report('optimise', 0, `0 of ${modules.length}`);
   // Optimise every module. The few objects that are not bitcode go to the last link as they are.
   const nativeName = (name) => name.replace('/obj/', '/native/');
   const native = new Map(names.filter((name) => !modules.includes(name)).map((name) => [nativeName(name), objects.get(name)]));
@@ -148,7 +149,6 @@ export async function buildNro({ dol, kit, jobs, signal, report, verify = true }
         files: () => [
           [summary, index.get(summary)],
           ...[...new Set([name, ...imports])].map((n) => [n, objects.get(n)]),
-          [`${output.slice(0, output.lastIndexOf('/'))}/.keep`, new Uint8Array(0)],
         ],
         want: [output],
         weight: objects.get(name).length,

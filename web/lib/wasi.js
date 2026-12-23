@@ -50,8 +50,8 @@ class Node {
   }
 }
 
-/** Runs a WASI module once. Resolves to { code, stderr, memory } and updates `files`. */
-export async function run(module, args, files, { onLine = () => {} } = {}) {
+/** Runs a WASI module once. Resolves to { code, stderr, memory } and updates `files`. The folders of `outputs` exist. */
+export async function run(module, args, files, { onLine = () => {}, outputs = [] } = {}) {
   const nodes = new Map();
   const dirs = new Set(['/']);
   const inodes = new Map();
@@ -63,6 +63,7 @@ export async function run(module, args, files, { onLine = () => {} } = {}) {
     nodes.set(path, new Node(data));
     addParents(path);
   }
+  for (const path of outputs) addParents(path);
   dirs.add('/tmp');
 
   const text = new TextDecoder();

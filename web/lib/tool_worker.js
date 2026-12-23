@@ -5,7 +5,7 @@ import { run } from './wasi.js';
 self.onmessage = async ({ data: { module, args, files, want } }) => {
   try {
     const all = new Map(files);
-    const result = await run(module, args, all);
+    const result = await run(module, args, all, { outputs: want });
     const out = [];
     for (const [name, data] of all) {
       // copies, so that nothing but the result itself is sent back

@@ -139,6 +139,7 @@ async function saving(work) {
     $('saveState').className = kind;
     $('saveState').textContent = text;
   };
+  say('');
   try {
     await work(say);
   } catch (error) {
@@ -165,8 +166,10 @@ $('saveZip').addEventListener('click', () => saving(async (say) => {
 }));
 $('saveCard').addEventListener('click', () => saving(async (say) => {
   const card = await showDirectoryPicker({ id: 'sdcard', mode: 'readwrite' });
+  // Someone may have picked switch or switch/fepor-nx instead of the card.
+  const path = FOLDER.slice(FOLDER.indexOf(card.name) + 1);
   let folder = card;
-  for (const name of FOLDER) folder = await folder.getDirectoryHandle(name, { create: true });
+  for (const name of path) folder = await folder.getDirectoryHandle(name, { create: true });
   const write = async (name, blob) => {
     const handle = await folder.getFileHandle(name, { create: true });
     const out = await handle.createWritable();
@@ -189,7 +192,7 @@ $('saveCard').addEventListener('click', () => saving(async (say) => {
   // An update does not have to copy the disc image again.
   const old = await folder.getFileHandle('game.iso').then((h) => h.getFile()).catch(() => null);
   if (old?.size !== state.file.size) await write('game.iso', state.file);
-  say(`Done: the files are in ${card.name}/${FOLDER.join('/')}. Eject the card before you take it out.`, 'good');
+  say(`Done: the files are in ${[card.name, ...path].join('/')}. Eject the card before you take it out.`, 'good');
 }));
 
 // ---- start ----
@@ -202,8 +205,8 @@ function missing() {
 }
 
 const cores = navigator.hardwareConcurrency || 4;
-// Each job can take around a gigabyte. Browsers report at most 8 GB, and some report nothing.
-const suggested = Math.max(1, Math.min(cores, (navigator.deviceMemory ?? 4) >= 8 ? 6 : 3));
+// A job takes up to about half a gigabyte. Browsers report at most 8 GB, and some report nothing.
+const suggested = Math.max(1, Math.min(cores, (navigator.deviceMemory ?? 4) >= 8 ? 8 : 4));
 for (let n = 1; n <= Math.min(cores, 16); n++) $('jobs').append(new Option(n, n, n === suggested, n === suggested));
 if ('showDirectoryPicker' in globalThis) $('saveCard').hidden = $('cardHelp').hidden = false;
 

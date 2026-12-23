@@ -58,4 +58,19 @@ cmake -B out -S llvm/llvm "${COMMON[@]}" -DCMAKE_TOOLCHAIN_FILE="$WORK/wasi.cmak
   -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_ENABLE_PIC=OFF -DLLVM_BUILD_STATIC=ON -DLLVM_ENABLE_THREADS=OFF \
   -DLLVM_TOOL_LLVM_DRIVER_BUILD=ON -DCLANG_BUILD_TOOLS=OFF -DLLD_BUILD_TOOLS=OFF \
   -DCLANG_LINKS_TO_CREATE="clang;clang++" -DDEFAULT_SYSROOT=/usr -DCLANG_RESOURCE_DIR=/usr
+
+# Every other tool is on by default and would end up in the same program (some do not link here).
+off=()
+for tool in $(sed -n 's/^\(\(LLVM\|CLANG\)_TOOL_[A-Z0-9_]*_BUILD\):BOOL=ON$/\1/p' out/CMakeCache.txt); do
+  case "$tool" in
+    LLVM_TOOL_LLVM_DRIVER_BUILD|CLANG_TOOL_DRIVER_BUILD) ;;
+    *) off+=("-D$tool=OFF") ;;
+  esac
+done
+cmake out "${off[@]}"
 ninja -C out llvm-driver clang-resource-headers
+
+rm -rf dist
+mkdir dist
+cp out/bin/llvm dist/llvm.wasm
+cp -r out/usr/include dist/include

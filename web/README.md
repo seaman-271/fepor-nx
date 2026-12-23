@@ -18,7 +18,7 @@ differ from the normal build: LLD links instead of GNU ld, and there is no Clang
 1. In the repository's settings, open **Pages** and set the source to **GitHub Actions**.
 2. Push to `main`, or run the **Web installer** workflow by hand under **Actions**.
 
-The first run compiles LLVM and takes a few hours. After that the compiler comes from the cache, and
+The first run compiles LLVM and takes an hour or two. After that the compiler comes from the cache, and
 is only built again when `web/tools/build_llvm.sh` changes or GitHub drops the cache (after a week
 without a run).
 
@@ -37,4 +37,4 @@ node web/tools/serve.mjs      # http://localhost:8080
 ```
 
 `node --test web/test/*.test.mjs` runs the quick tests. `web/test/browser.mjs` runs the whole page in
-Chromium with a made-up disc.
+Chromium with a made-up disc, and `web/test/check_nro.py` checks the structure of the result.

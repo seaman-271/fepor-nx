@@ -5,12 +5,12 @@
 // so their bitcode always fits together.
 //
 // LLVM_WASM=/path/to/llvm.wasm wasm-clang.mjs <clang arguments>
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { run } from '../lib/wasi.js';
 
 const files = new Map();
-const addTree = (dir) => {
+const addTree = (dir, { as = dir, deep = true } = {}) => {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
@@ -19,8 +19,8 @@ const addTree = (dir) => {
   }
   for (const entry of entries) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) addTree(path);
-    else files.set(path, new Uint8Array(readFileSync(path)));
+    if (entry.isDirectory()) deep && addTree(path, { as: join(as, entry.name) });
+    else if (statSync(path, { throwIfNoEntry: false })?.isFile()) files.set(join(as, entry.name), new Uint8Array(readFileSync(path)));
   }
 };
 
@@ -43,12 +43,15 @@ for (let i = 0; i < given.length; i++) {
     args.push('-o', output);
     files.set(join(dirname(output), '.keep'), new Uint8Array(0));
   } else if (/\.(c|cpp)$/.test(arg)) {
-    addTree(dirname(resolve(arg)));
+    addTree(dirname(resolve(arg)), { deep: false });
     args.push(resolve(arg));
   } else {
     args.push(arg);
   }
 }
+
+// Clang's own headers: next to llvm.wasm on the disk, in /usr/include for the program.
+addTree(join(dirname(resolve(process.env.LLVM_WASM)), 'include'), { as: '/usr/include' });
 
 const module = await WebAssembly.compile(readFileSync(process.env.LLVM_WASM));
 const before = new Set(files.keys());
