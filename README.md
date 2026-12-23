@@ -12,11 +12,45 @@ This is an unofficial fan project, not affiliated with or endorsed by Nintendo o
 
 - Native 720p in handheld mode and 1080p in the dock
 - 60 FPS target at stock clock speeds; the game's drop to 30 FPS after a late frame is removed
-- 16:9 gameplay, with menus and text boxes moved to the edges and never stretched
+- True 16:9 with a rearranged, unstretched interface ([details](#made-for-widescreen))
+- Sharper picture than the original at the same art style ([details](#graphics))
 - Saves as Dolphin-style `.gci` files
-- Movies in 4:3, stretched or zoomed, with optional deinterlacing
 - Settings menu, soft reset, optional "skip intro logos", and texture dumping and replacement
 - Frame rate and resolution for Status Monitor Overlay when SaltyNX is installed
+
+## Made for widescreen
+
+The original game is 4:3. This port does not stretch that picture; it shows more of the world and
+moves the interface to fit:
+
+- **Wider view:** maps and battles show more to the left and right, at the correct proportions.
+- **Nothing is stretched:** text, portraits, icons and windows keep their original shape.
+- **Interface at the screen edges:** the health bars and names in battle, and the menus, item lists,
+  unit panels, combat forecast and place names on the map, sit at the sides of the 16:9 screen
+  instead of floating where the 4:3 picture ended.
+- **Conversations on the map** use the full width, with each text box on its speaker's side.
+- **Full-width fades and backgrounds:** screen darkening covers the whole screen, and portraits are
+  cut off at their frames as intended.
+- **Movies your way:** original 4:3, stretched to 16:9, or zoomed to fill the screen.
+
+## Graphics
+
+**Better than the original**
+
+- Drawn at 1280x720 in handheld mode and 1920x1080 in the dock, one pixel for each screen pixel,
+  where the GameCube drew at most 640x528. 1080p in handheld mode is optional.
+- Cleaner text, portraits and icons: they are scaled by area, so letters keep an even thickness and
+  edges do not shimmer. Nearest and bilinear scaling can be chosen in the settings.
+- Movies are deinterlaced, which removes the comb lines around moving things (can be turned off).
+- Smoother motion: the game no longer drops to 30 FPS after a single late frame.
+- Small flaws in the original art's joins are closed, such as a line through the level-up window.
+- Your own replacement textures can be loaded.
+
+**True to the original**
+
+- Fog, light falloff, weapon highlights, shadows and texture detail levels follow the GameCube
+  hardware, so scenes keep their intended colours and mood.
+- No blur filter, no resolution drops to gain speed, and no repeated frames counted as FPS.
 
 ## Status
 
