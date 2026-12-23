@@ -14,6 +14,7 @@ This is a fan project and has nothing to do with Nintendo or Intelligent Systems
 | | |
 | --- | --- |
 | ![Oscar and Titania talking on the map](docs/map-talk.jpg) | ![Moving a unit on the map](docs/map-move.jpg) |
+| ![Oscar fighting a bandit in chapter 2](docs/combat.jpg) | ![Titania talking to Rhys](docs/story-talk.jpg) |
 | ![Mist cheering Ike on before he fights Boyd](docs/battle.jpg) | ![The chapter 1 map](docs/map.jpg) |
 
 ## What works
