@@ -16,43 +16,39 @@ This is a fan project and has nothing to do with Nintendo or Intelligent Systems
 | ![Oscar and Titania talking on the map](docs/map-talk.jpg) | ![Moving a unit on the map](docs/map-move.jpg) |
 | ![Mist cheering Ike on before he fights Boyd](docs/battle.jpg) | ![The chapter 1 map](docs/map.jpg) |
 
-Screenshots are from a Switch, taken on earlier builds.
-
 ## What works
 
-I've played from the prologue into chapter 2 on a real Switch. It runs at 60 FPS most of the time
-at stock clocks, with some drops, mostly while things load. I haven't tested anything past that.
+I've played from the prologue into chapter 2 on a real Switch, mostly at 60 FPS on stock clocks. It
+can dip while a map or battle loads. I haven't played past chapter 2 on it yet.
 
-- 720p handheld, 1080p docked
-- 16:9
-- Saves as `.gci` files, the same kind Dolphin uses
-- Soft reset, skipping the intro logos, texture dumping and replacement
-- Shows FPS and resolution in Status Monitor Overlay if you have SaltyNX
+- Saves are `.gci` files, so you can move them to and from Dolphin
+- L + R + Plus resets to the title without closing the game
+- The logos at startup can be skipped
+- Textures can be dumped and replaced
+- FPS and resolution show up in Status Monitor Overlay if you have SaltyNX
+- Ike no longer ends up with an inventory full of Iron Swords, a bug in the USA version
 
 If something breaks, open an issue and attach `switch/fepor-nx/logs/game.log`.
 
 ## Widescreen
 
-The picture isn't stretched. You see more of the map and the battlefield on both sides, and the 2D
-parts keep their shape.
+Maps and battles are 16:9 and show more on the left and right. The HUD isn't stretched. These parts
+move out toward the sides of the screen instead:
 
-- In battle, the health bars and names sit near the sides of the screen.
-- On the map, so do the menus, item lists, unit info, combat forecast and place names.
-- When units talk on the map, the text boxes move out to the sides.
-- Movies are 4:3 by default. You can stretch or zoom them in the settings.
+- HP bars and name plates in battle
+- the command menu, item list, unit window, combat forecast and place names on the map
+- the portrait text boxes when units talk on the map
 
 ## Graphics
 
-Different from the GameCube:
+- 720p in handheld and 1080p in the dock. There's a setting for 1080p in handheld too, which is
+  heavier on the GPU.
+- FMVs can be played in the original 4:3, stretched to 16:9, or zoomed in to fill the screen (this
+  cuts off the top and bottom). Deinterlacing can be turned on or off.
+- Text has its own scaling filter, and so do portraits and icons: area (smooth, the default), nearest
+  (sharp pixels) or bilinear (softer).
 
-- Rendered at 720p or 1080p instead of 480p. You can also turn on 1080p in handheld mode.
-- Text, portraits and icons are scaled with an area filter, which keeps letters even. Nearest and
-  bilinear are in the settings.
-- Movies are deinterlaced. You can turn that off.
-- The original drops to 30 FPS as soon as one frame is late. This one doesn't.
-- The thin line in the level-up window is gone.
-
-Fog, lighting and shadows are meant to look like the original. If they don't, that's a bug.
+All of this is in the settings menu. Hold Minus to open it.
 
 ## Setup
 
