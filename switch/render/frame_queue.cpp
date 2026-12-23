@@ -31,37 +31,40 @@ namespace {
 // mixes those hidden colours before blending. Borrow RGB from a visible
 // neighbour, preserving every alpha value, including translucent pixels.
 static void clean_hidden_pink(uint8_t* p, unsigned w, unsigned h) {
-    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
-        uint8_t* a=p+4*(y*w+x);
-        if (a[3] || a[0]<112 || a[2]<90 || a[0]<a[1]+45 || a[2]<a[1]+35) continue;
-        const uint8_t* best=nullptr;
-        for (unsigned j=y?y-1:0;j<h && j<=y+1;++j)
-            for (unsigned i=x?x-1:0;i<w && i<=x+1;++i) {
-                const uint8_t* b=p+4*(j*w+i);
-                if (b[3] && (!best || b[3]>best[3])) best=b;
-            }
-        if (best) std::memcpy(a,best,3);
-    }
+    for (unsigned y = 0; y < h; ++y)
+        for (unsigned x = 0; x < w; ++x) {
+            uint8_t* a = p + 4 * (y * w + x);
+            if (a[3] || a[0] < 112 || a[2] < 90 || a[0] < a[1] + 45 || a[2] < a[1] + 35) continue;
+            const uint8_t* best = nullptr;
+            for (unsigned j = y ? y - 1 : 0; j < h && j <= y + 1; ++j)
+                for (unsigned i = x ? x - 1 : 0; i < w && i <= x + 1; ++i) {
+                    const uint8_t* b = p + 4 * (j * w + i);
+                    if (b[3] && (!best || b[3] > best[3])) best = b;
+                }
+            if (best) std::memcpy(a, best, 3);
+        }
 }
 
-// V40: the class-name panel of the level-up screen is one 152 x 56 picture drawn
+// The class-name panel of the level-up screen is one 152 x 56 picture drawn
 // twice, mirrored, so that both last solid columns (147) meet. Scaled up, the
 // pixel on that joint mixed in the transparent column 148 from both sides and
 // showed the background as a line. Repeat the last solid column once, where the
 // halves overlap, and give the transparent rest its colour.
 static void close_panel_joint(uint8_t* p) {
-    constexpr unsigned w=152,h=56,last=147;
-    bool solid=false;
-    for (unsigned y=0;y<h;++y) {
-        for (unsigned x=last+1;x<w;++x) if (p[4*(y*w+x)+3]) return;
-        solid|=p[4*(y*w+last)+3]==255;
+    constexpr unsigned w = 152, h = 56, last = 147;
+    bool solid = false;
+    for (unsigned y = 0; y < h; ++y) {
+        for (unsigned x = last + 1; x < w; ++x)
+            if (p[4 * (y * w + x) + 3]) return;
+        solid |= p[4 * (y * w + last) + 3] == 255;
     }
     if (!solid) return;
-    for (unsigned y=0;y<h;++y) for (unsigned x=last+1;x<w;++x) {
-        uint8_t* q=p+4*(y*w+x);
-        std::memcpy(q,p+4*(y*w+last),4);
-        if (x>last+1) q[3]=0;  // colour only: the black of these pixels darkened the joint
-    }
+    for (unsigned y = 0; y < h; ++y)
+        for (unsigned x = last + 1; x < w; ++x) {
+            uint8_t* q = p + 4 * (y * w + x);
+            std::memcpy(q, p + 4 * (y * w + last), 4);
+            if (x > last + 1) q[3] = 0;  // colour only: the black of these pixels darkened the joint
+        }
 }
 
 std::atomic<uint64_t> g_copy_fp_miss{0};
@@ -93,8 +96,8 @@ uint64_t hash_bytes(const uint8_t* d, size_t n) {
         return h;
     }
 #if FEPOR_CRC_HASH
-    // V26: four CRC32C lanes (one 8-byte crc32cx per cycle on the A57, against one
-    // 64-bit multiply per ~3 cycles before): textures are re-hashed every frame.
+    // Four CRC32C lanes, one 8-byte crc32cx per cycle on the A57 against ~3 cycles for
+    // a 64-bit multiply: textures are re-hashed every frame.
     if (n >= 64) {
         uint32_t c0 = ~0u ^ (uint32_t)(n * 0x9e3779b1u), c1 = ~0u ^ (uint32_t)(n * 0x85ebca6bu);
         uint32_t c2 = ~0u ^ (uint32_t)(n * 0xc2b2ae35u), c3 = ~0u ^ (uint32_t)(n * 0x27d4eb2fu);
@@ -150,8 +153,7 @@ uint64_t hash_bytes(const uint8_t* d, size_t n) {
         a = (a ^ w) * kP;
         b = (b ^ (w >> 7)) * kP;
     }
-    uint64_t h = a ^ (b * 0x9e3779b97f4a7c15ull) ^ (c * 0xbf58476d1ce4e5b9ull) ^
-                 (e * 0x94d049bb133111ebull);
+    uint64_t h = a ^ (b * 0x9e3779b97f4a7c15ull) ^ (c * 0xbf58476d1ce4e5b9ull) ^ (e * 0x94d049bb133111ebull);
     h ^= h >> 29;
     h *= kP;
     h ^= h >> 32;
@@ -317,16 +319,14 @@ public:
             t.ram_len = copy_image_size(c.format, t.width, t.height);
             const uint32_t a = c.dest & 0x01FFFFFFu;
             t.ram_fp = (a <= kRamLimit && t.ram_len <= kRamLimit - a) ? hash_bytes(ram + a, t.ram_len) : 0;
-            efb_.erase(std::remove_if(efb_.begin(), efb_.end(),
-                                      [&](const EfbCopy& e) { return e.addr == c.dest; }),
+            efb_.erase(std::remove_if(efb_.begin(), efb_.end(), [&](const EfbCopy& e) { return e.addr == c.dest; }),
                        efb_.end());
             efb_.push_back(t);
             if (efb_.size() > 64) efb_.erase(efb_.begin());
             efb_rebuild();
             const uint32_t dest = c.dest & 0x01FFFFFFu;
             for (int m = 0; m < 8; m++) {
-                if (map_res_[m].valid && (map_res_[m].addr & 0x01FFFFFFu) == dest)
-                    invalidate_map(m);
+                if (map_res_[m].valid && (map_res_[m].addr & 0x01FFFFFFu) == dest) invalidate_map(m);
             }
             q_->push(std::move(ev));
         }
@@ -428,13 +428,12 @@ private:
     // a heap allocation and 700-byte copy for almost every draw. Reuse the
     // next slot in order; only scan a bounded window if that slot is still in
     // a batch the renderer has taken but not recycled yet.
-    // The queue can hold 1024 events while the renderer holds up to 128 in its
-    // current batch. The pool must be larger than that, or slots are missed
-    // and snapshots fall back to a heap allocation per draw.
-    static constexpr size_t kStatePool = 4608;  // V26: queue 4096 + renderer batch 128 + margin
+    // Larger than the queue (4096) plus the renderer's batch (128), or slots are
+    // missed and snapshots fall back to a heap allocation per draw.
+    static constexpr size_t kStatePool = 4608;
     void update_state_snapshot(const GxRenderState& st) {
         cur_state_.reset();
-        // V40: stay in the first slots while the queue is short (see free_packet in gx.cpp).
+        // Stay in the first slots while the queue is short (see free_packet in gx.cpp).
         if (state_pool_next_ >= 256 && state_pool_[0].use_count() == 1 && state_pool_[128].use_count() == 1)
             state_pool_next_ = 0;
         for (size_t tries = 0; tries < 128; tries++) {
@@ -471,9 +470,7 @@ private:
     // two resolve_map calls of the same draw.
     uint64_t copy_fp(const EfbCopy& t, uint32_t a, const uint8_t* ram) {
         if (fp_id_ == t.id && fp_seq_ == draw_seq_) return fp_val_;
-        const uint64_t now = (a <= kRamLimit && t.ram_len <= kRamLimit - a)
-                                 ? hash_bytes(ram + a, t.ram_len)
-                                 : 0;
+        const uint64_t now = (a <= kRamLimit && t.ram_len <= kRamLimit - a) ? hash_bytes(ram + a, t.ram_len) : 0;
         fp_id_ = t.id;
         fp_seq_ = draw_seq_;
         fp_val_ = now;
@@ -560,9 +557,7 @@ private:
     // The EFB copies are at most 64 entries with unique destination addresses.
     // Open-addressed index (slot holds index + 1) avoids a linear scan per map.
     int16_t efb_map_[128] = {};
-    static size_t efb_slot(uint32_t addr) {
-        return (size_t)(((addr >> 5) * 2654435761u) >> 25) & 127u;
-    }
+    static size_t efb_slot(uint32_t addr) { return (size_t)(((addr >> 5) * 2654435761u) >> 25) & 127u; }
     void efb_rebuild() {
         std::memset(efb_map_, 0, sizeof efb_map_);
         for (size_t i = 0; i < efb_.size(); i++) {
@@ -581,8 +576,7 @@ private:
         return -1;
     }
 
-    std::shared_ptr<const TexSnap> snapshot(const GxTextureDesc& d, const uint8_t* ram,
-                                            const GxTluts& tluts) {
+    std::shared_ptr<const TexSnap> snapshot(const GxTextureDesc& d, const uint8_t* ram, const GxTluts& tluts) {
         const size_t size = image_size(d.format, d.width, d.height);
         const uint32_t a = d.addr & 0x01FFFFFFu;
         if (a > kRamLimit || size > kRamLimit - a) return white_;
@@ -627,15 +621,13 @@ private:
 
         SnapCacheEntry* sc = nullptr;
         {
-            const uint32_t h = ((a >> 2) ^ (d.width * 0x9E3779B1u) ^ (d.height * 0x85EBCA6Bu) ^
-                                ((uint32_t)d.format * 0xC2B2AE35u) ^
-                                (indexed ? (d.tlut_offset * 0x27D4EB2Fu) ^ (uint32_t)pal_hash ^
-                                                (uint32_t)(pal_hash >> 32)
-                                         : 0u)) &
-                               (kSnapCacheSize - 1);
+            const uint32_t h =
+                ((a >> 2) ^ (d.width * 0x9E3779B1u) ^ (d.height * 0x85EBCA6Bu) ^ ((uint32_t)d.format * 0xC2B2AE35u) ^
+                 (indexed ? (d.tlut_offset * 0x27D4EB2Fu) ^ (uint32_t)pal_hash ^ (uint32_t)(pal_hash >> 32) : 0u)) &
+                (kSnapCacheSize - 1);
             sc = &snap_cache_[h];
-            if (sc->valid && sc->gen == snap_gen_ && sc->addr == a && sc->width == d.width &&
-                sc->height == d.height && sc->format == d.format && sc->indexed == indexed &&
+            if (sc->valid && sc->gen == snap_gen_ && sc->addr == a && sc->width == d.width && sc->height == d.height &&
+                sc->format == d.format && sc->indexed == indexed &&
                 (!indexed || (sc->tlut_offset == d.tlut_offset && sc->pal_hash == pal_hash)))
                 return sc->snap;
         }
@@ -681,9 +673,8 @@ private:
         // Keep the guest bytes immutable, but expand movie planes only
         // when the renderer actually uploads them. Avoid an extra RGBA copy.
 #ifdef __SWITCH__
-        snap->tiled_i8 = d.format == 1 && ((d.width == 608 && d.height == 448) ||
-                                           (d.width == 304 && d.height == 224) ||
-                                           (d.width == 640 && d.height == 480) ||  // V40: story movies too
+        snap->tiled_i8 = d.format == 1 && ((d.width == 608 && d.height == 448) || (d.width == 304 && d.height == 224) ||
+                                           (d.width == 640 && d.height == 480) ||  // story movies too
                                            (d.width == 320 && d.height == 240));
 #endif
         if (snap->tiled_i8) {
@@ -694,11 +685,11 @@ private:
                 decode_texture_to(snap->rgba.data(), d.format, d.width, d.height, ram + a, size,
                                   indexed ? pal : nullptr, d.tlut_format);
         }
-        if (!snap->tiled_i8 && d.width<=256 && d.height<=256 &&
-            (indexed || d.format==5 || d.format==6 || d.format==14) &&
-            snap->rgba.size()==size_t(d.width)*d.height*4)
-            clean_hidden_pink(snap->rgba.data(),d.width,d.height);
-        if (d.format==14 && d.width==152 && d.height==56 && snap->rgba.size()==152u*56*4)
+        if (!snap->tiled_i8 && d.width <= 256 && d.height <= 256 &&
+            (indexed || d.format == 5 || d.format == 6) &&  // CMPR's transparent texels are black
+            snap->rgba.size() == size_t(d.width) * d.height * 4)
+            clean_hidden_pink(snap->rgba.data(), d.width, d.height);
+        if (d.format == 14 && d.width == 152 && d.height == 56 && snap->rgba.size() == 152u * 56 * 4)
             close_panel_joint(snap->rgba.data());
         cache_bytes_ += snap->rgba.size();
         cache_.emplace(key, snap);
@@ -740,13 +731,9 @@ namespace {
 std::atomic<uint64_t> g_wait_ns{0};
 }
 
-uint64_t frame_queue_wait_ns_and_reset() {
-    return g_wait_ns.exchange(0, std::memory_order_relaxed);
-}
+uint64_t frame_queue_wait_ns_and_reset() { return g_wait_ns.exchange(0, std::memory_order_relaxed); }
 
-uint64_t frame_queue_copy_fp_misses_and_reset() {
-    return g_copy_fp_miss.exchange(0, std::memory_order_relaxed);
-}
+uint64_t frame_queue_copy_fp_misses_and_reset() { return g_copy_fp_miss.exchange(0, std::memory_order_relaxed); }
 
 void FrameQueue::push(Event&& ev) {
     std::unique_lock<std::mutex> lk(mu_);
@@ -757,7 +744,7 @@ void FrameQueue::push(Event&& ev) {
     }
     if (stopped_.load(std::memory_order_acquire)) return;
     if (ev.kind == EventKind::Present) ++queued_presents_;
-    if (count_ == 0) head_ = 0;  // V40: reuse the entries still in the cache
+    if (count_ == 0) head_ = 0;  // reuse the entries still in the cache
     ring_[(head_ + count_) % kMaxPending] = std::move(ev);
     count_ += 1;
     enqueued_.store(enqueued_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
@@ -808,7 +795,7 @@ void FrameQueue::push_draw(Event&& ev, std::vector<GxVertex>& verts) {
         g_wait_ns.fetch_add(profile_ns() - t0, std::memory_order_relaxed);
     }
     if (stopped_.load(std::memory_order_acquire)) return;
-    if (count_ == 0) head_ = 0;  // V40: reuse the entries still in the cache
+    if (count_ == 0) head_ = 0;  // reuse the entries still in the cache
     ring_[(head_ + count_) % kMaxPending] = std::move(ev);
     count_ += 1;
     enqueued_.store(enqueued_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);

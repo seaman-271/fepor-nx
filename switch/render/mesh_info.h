@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Facts about one packed mesh: which vertices repeat, and how large it is.
+#pragma once
+
+#include <cstdint>
+
+#include "fepor/rt.h"
+
+namespace fepor_nx {
+
+// Kept per frame slot. The packet's bytes stay in that slot and are compared
+// before this is used again.
+struct MeshInfo {
+    static constexpr uint32_t kMaxVertices = 128;
+    static constexpr uint32_t kVertexBytes = 24;
+
+    uint32_t offset = 0, count = 0;
+    uint32_t unique = 0;      // vertices left after dropping repeated ones
+    uint64_t generation = 0;  // frame of the slot that last drew it
+    float center[3]{}, radius[3]{};
+    bool rigid = false;  // every vertex uses the first matrix
+
+    void build(const uint8_t* data, unsigned vertexCount, uint16_t* indices);
+    // Entirely outside the scissor rectangle (guest pixels, inclusive).
+    bool outside(const fepor::rt::MapUniform& u, const float* viewport, int left, int top, int right, int bottom) const;
+    // Drawing through indices is worth it when a fifth of the vertices repeat.
+    bool worth_indexing() const { return unique * 5 <= count * 4; }
+};
+
+}  // namespace fepor_nx

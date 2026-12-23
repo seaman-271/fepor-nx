@@ -1,7 +1,7 @@
 #version 460
 // Specialised four-stage TEV shader: the same formula as fepor_tev5.frag
 // without the last multiply stage. Selected only for the exact TEV state
-// checked in is_tev4() in render_dk.cpp.
+// checked in is_tev4() in tev_spec.h.
 layout(location = 0) in vec4 v_col0;
 layout(location = 2) in vec3 v_uv0;
 layout(location = 3) in vec3 v_uv1;

@@ -8,7 +8,7 @@
 //   saves/*.gci                      memory card slot A, one file per save (as in Dolphin's GCI folder)
 //   logs/game.log                    run log (overwritten each run)
 // Controls: A = A, B = B, X = X, Y = Y, Plus = START, ZL = L, ZR = R, R = Z,
-// left stick = main stick, right stick = C stick, D-pad. Hold MINUS for half a second:
+// left stick = main stick, right stick = C stick, D-pad. Hold MINUS for a second:
 // settings menu. L + R + Plus: soft reset.
 // Launch with title takeover (hold R on a game in the home menu).
 #include <switch.h>
@@ -31,6 +31,7 @@
 #include "fepor/dispatch.h"
 #include "fepor/rt.h"
 #include "audio_out.h"
+#include "forecast_panel.h"
 #include "frame_queue.h"
 #include "menu.h"
 #include "render_dk.h"
@@ -217,7 +218,7 @@ extern "C" void __libnx_exception_handler(ThreadExceptionDump* ctx) {
     p = crash_dec(p, end, fepor_nx::g_render_last_stages.load(std::memory_order_relaxed));
     p = crash_str(p, end, " shader ");
     p = crash_dec(p, end, fepor_nx::g_render_last_shader.load(std::memory_order_relaxed));
-    // V20: kernel view of the faulting page and of the guest RAM buffer (only
+    // Kernel view of the faulting page and of the guest RAM buffer (only
     // runs after a crash): which memory regions cover it, their type and
     // permissions. A hole or a locked range inside guest RAM shows here.
     {
@@ -267,8 +268,8 @@ namespace {
 
 using fepor::rt::Disc;
 using fepor::rt::FrameQueue;
-using fepor::rt::MemCard;
 using fepor::rt::Machine;
+using fepor::rt::MemCard;
 
 constexpr const char* kAppDir = "sdmc:/switch/fepor-nx";
 constexpr const char* kLogsDir = "sdmc:/switch/fepor-nx/logs";
@@ -301,7 +302,7 @@ void console_message(const char* line1, const char* line2) {
 
 Disc g_disc;
 
-// V37 soft reset: the settings that apply at boot are read again.
+// Soft reset: the settings that apply at boot are read again.
 uint32_t reboot() {
     Machine& m = fepor::rt::machine();
     uint32_t entry = 0;
@@ -399,13 +400,11 @@ int main(int, char**) {
         fepor::rt::log_printf("boot: watchdog unavailable (pthread rc %d); continuing\n", watchdog_rc);
     }
     const AppletType applet = appletGetAppletType();
-    fepor::rt::log_printf("boot: applet type %d, operation mode %d\n", (int)applet,
-                 (int)appletGetOperationMode());
+    fepor::rt::log_printf("boot: applet type %d, operation mode %d\n", (int)applet, (int)appletGetOperationMode());
     if (applet != AppletType_Application) {
         fepor::rt::log_printf("boot: warning: not in title takeover (applet mode has less memory)\n");
     }
-    if (applet == AppletType_Application &&
-        appletGetOperationMode() == AppletOperationMode_Handheld) {
+    if (applet == AppletType_Application && appletGetOperationMode() == AppletOperationMode_Handheld) {
         const Result rc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, 0x00020004u);
         fepor::rt::log_printf("boot: handheld 384 MHz GPU profile request rc=0x%08x\n", (unsigned)rc);
     } else {
@@ -422,10 +421,10 @@ int main(int, char**) {
         return 1;
     }
     fepor::rt::log_printf("boot: disc %s, %llu bytes (%s)\n", g_disc.game_id().c_str(),
-                 (unsigned long long)g_disc.size(), kIsoFile);
+                          (unsigned long long)g_disc.size(), kIsoFile);
     if (g_disc.game_id() != std::string("GFEE01")) {
         fepor::rt::log_printf("boot: warning: disc id %s is not GFEE01 (Fire Emblem: Path of Radiance USA)\n",
-                     g_disc.game_id().c_str());
+                              g_disc.game_id().c_str());
     }
 
     {
@@ -453,18 +452,22 @@ int main(int, char**) {
     fepor::rt::log_printf("boot: entry %08x, %zu generated functions\n", entry, (size_t)fepor_dispatch_count);
 
     if (fepor_nx::menu_state().skiplogos.load()) fepor::rt::skip_logos(m);
+    if (!fepor_nx::forecast_load(g_disc)) fepor::rt::log_printf("boot: battle forecast artwork not found\n");
 
     g_entry = entry;
     fepor::rt::log_printf("boot: starting renderer (guest starts after the renderer is ready)\n");
     bool ok = false;
     try {
-        ok = fepor_nx::run_renderer(queue, [] {
-            if (!start_guest()) {
-                fepor::rt::log_printf("guest: cannot start the boot thread\n");
-                return;
-            }
-            g_guest_started = true;
-        }, audio_tick);
+        ok = fepor_nx::run_renderer(
+            queue,
+            [] {
+                if (!start_guest()) {
+                    fepor::rt::log_printf("guest: cannot start the boot thread\n");
+                    return;
+                }
+                g_guest_started = true;
+            },
+            audio_tick);
     } catch (const std::exception& e) {
         fepor::rt::log_printf("render: C++ exception: %s\n", e.what());
     } catch (...) {
@@ -481,13 +484,12 @@ int main(int, char**) {
     g_audio = nullptr;
     const fepor::rt::GxStats gx = m.hw.gx_stats();
     fepor::rt::log_printf(
-                 "exit: %s after %.1f s: retraces=%llu game_frames=%llu switches=%llu draws=%llu copies=%llu "
-                 "unknown=%llu\n",
-                 ok ? "user exit" : "renderer failure", (double)fepor::rt::now_ns() / 1e9,
-                 (unsigned long long)fepor::rt::g_stats.retraces,
-                 (unsigned long long)fepor::rt::g_stats.game_frames,
-                 (unsigned long long)fepor::rt::g_stats.switches, (unsigned long long)gx.draws,
-                 (unsigned long long)gx.copies, (unsigned long long)gx.unknown);
+        "exit: %s after %.1f s: retraces=%llu game_frames=%llu switches=%llu draws=%llu copies=%llu "
+        "unknown=%llu\n",
+        ok ? "user exit" : "renderer failure", (double)fepor::rt::now_ns() / 1e9,
+        (unsigned long long)fepor::rt::g_stats.retraces, (unsigned long long)fepor::rt::g_stats.game_frames,
+        (unsigned long long)fepor::rt::g_stats.switches, (unsigned long long)gx.draws, (unsigned long long)gx.copies,
+        (unsigned long long)gx.unknown);
     // The guest threads are still alive and detached: skip atexit/static
     // destructors and stdio teardown that they could race against.
     fepor::rt::card_flush();

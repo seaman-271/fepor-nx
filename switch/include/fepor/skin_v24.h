@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// V24: native kernels for the battle skinning loops f_8006d54c / f_8006d66c.
+// Native kernels for the battle skinning loops f_8006d54c / f_8006d66c.
 //
 // Both transform, in place in the locked cache, a stream of big-endian s16
 // vectors (GQR 0x08070807: s16, 8 fractional bits) by the 3x4 matrix in the

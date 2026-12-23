@@ -1,11 +1,11 @@
 #version 460
-// V12: specialised three-stage TEV shader for the map overlay draws that used
+// Specialised three-stage TEV shader for the map overlay draws that used
 // the generic fepor.frag (about 50 ns per pixel there):
 //   stage 0: rgb = tex0.rgb * ras.rgb, a = tex0.a * ras.a
 //   stage 1: rgb unchanged,            a = a - KONST alpha(1) * tex1.a
 //   stage 2: rgb = rgb * tex2.rgb,     a unchanged
 // Alpha compare 0x00440000 (a > aref.x, compare 1 never, OR). Selected only for
-// the exact TEV state checked in is_tev3b() in render_dk.cpp.
+// the exact TEV state checked in is_tev3b() in tev_spec.h.
 layout(location = 0) in vec4 v_col0;
 layout(location = 2) in vec3 v_uv0;
 layout(location = 3) in vec3 v_uv1;

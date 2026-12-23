@@ -29,20 +29,20 @@ SHADERS = [
 ]
 
 
-# V32: every TEV fragment shader also gets a fogged variant (<symbol>_fog), made
+# Every TEV fragment shader also gets a fogged variant (<symbol>_fog), made
 # from the same source: the output colour is blended with the fog at the end of
 # main(). The plain variants stay exactly as written, so draws without fog cost
-# nothing extra. V36: the fog terms come with the texture coordinates (write_fog
+# nothing extra. The fog terms come with the texture coordinates (write_fog
 # in the .vert files) and the parameters from a small uniform block, FogUbo in
-# render_dk.cpp. No depth and no varyings of its own: V32's
-# gl_FragCoord.z and V33's extra varyings both looked wrong on the console only.
+# renderer.h. No depth and no varyings of its own: gl_FragCoord.z and extra
+# varyings both looked wrong, on the console only.
 FOG_BLOCK = """
 layout(location = 2, component = 3) in float v_fogW;
 layout(location = 3, component = 3) in float v_fogD;
 layout(location = 4, component = 3) in float v_fogX;
 layout(std140, binding = 1) uniform FogBlock
 {
-    vec4 fogA, fogColor;  // FogUbo in render_dk.cpp
+    vec4 fogA, fogColor;  // FogUbo in renderer.h
 } F;
 
 vec3 apply_fog(vec3 colour)
@@ -80,7 +80,7 @@ def fog_source(src, curves=False):
     return src[:-1] + "    outColor.rgb = apply_fog(outColor.rgb);\n}\n"
 
 
-# V34: vertex shaders with a fogged variant. Not fepor1.vert: on the console its
+# Vertex shaders with a fogged variant. Not fepor1.vert: on the console its
 # fogged build gave the texture coordinates as the fog colour (blue models), so
 # fogged one-stage draws use fepor.vert.
 FOG_VERTS = ("fepor.vert", "map.vert", "rigid5.vert")
@@ -107,7 +107,7 @@ def key_hash(words):
 
 
 def spec_source(template, words):
-    """V19: fepor.frag with one TEV configuration (render/tev_spec.h key) as constants."""
+    """fepor.frag with one TEV configuration (render/tev_spec.h key) as constants."""
     w0, sw = words[0], words[1]
     stages = w0 & 31
     assert len(words) == 2 + 3 * stages and 1 <= stages <= 16, words
@@ -121,7 +121,7 @@ def spec_source(template, words):
                                                                             words[4 + 3 * n]) for n in range(stages))]
     head, rest = template.split("\n", 1)
     assert head.startswith("#version")
-    return head + "\n// V19 specialisation " + ".".join("%x" % w for w in words) + "\n" + "\n".join(pre) + "\n" + rest
+    return head + "\n// specialisation " + ".".join("%x" % w for w in words) + "\n" + "\n".join(pre) + "\n" + rest
 
 
 def compile_specs(uam, src_dir, out_dir):
@@ -212,7 +212,7 @@ def main():
             for j in range(0, len(data), 16):
                 lines.append("    " + ",".join("0x%02x" % b for b in data[j:j + 16]) + ",")
             lines.append("};")
-    lines.append("// V19: specialised TEV shaders, one per key of shaders/spec_keys.txt")
+    lines.append("// Specialised TEV shaders, one per key of shaders/spec_keys.txt")
     lines.append("struct SpecShader { unsigned long long hash; unsigned int n; unsigned int words[50];"
                  " const unsigned char* data[2]; unsigned int size[2]; };  // [1] = with fog")
     lines.append("inline constexpr SpecShader kSpecShaders[] = {")

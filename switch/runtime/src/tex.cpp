@@ -25,11 +25,20 @@ void block_dims(uint8_t format, uint32_t& bw, uint32_t& bh) {
     switch (format) {
         case kI4:
         case kC4:
-        case kCMPR: bw = 8; bh = 8; break;
+        case kCMPR:
+            bw = 8;
+            bh = 8;
+            break;
         case kI8:
         case kIA4:
-        case kC8: bw = 8; bh = 4; break;
-        default: bw = 4; bh = 4; break;
+        case kC8:
+            bw = 8;
+            bh = 4;
+            break;
+        default:
+            bw = 4;
+            bh = 4;
+            break;
     }
 }
 
@@ -81,21 +90,119 @@ void rgb5a3(uint16_t v, uint8_t out[4]) {
 
 void palette_entry(const std::vector<uint8_t>* tlut, uint8_t fmt, size_t i, uint8_t out[4]) {
     uint16_t v = 0;
-    if (tlut && 2 * i + 2 <= tlut->size())
-        v = (uint16_t)((uint16_t)(*tlut)[2 * i] << 8 | (*tlut)[2 * i + 1]);
+    if (tlut && 2 * i + 2 <= tlut->size()) v = (uint16_t)((uint16_t)(*tlut)[2 * i] << 8 | (*tlut)[2 * i + 1]);
     switch (fmt) {
         case 0:  // IA8: alpha high, intensity low
             out[0] = out[1] = out[2] = (uint8_t)(v & 255);
             out[3] = (uint8_t)(v >> 8);
             break;
-        case 1:
-            rgb565(v, out);
-            break;
-        default:
-            rgb5a3(v, out);
-            break;
+        case 1: rgb565(v, out); break;
+        default: rgb5a3(v, out); break;
     }
 }
+
+// The formats battle scenes and maps bring in by the dozen when they start.
+// Same pixels as the general loops below, a table or a palette of ready-made
+// texels instead of divisions and one copy per pixel.
+namespace {
+constexpr uint32_t pack(uint32_t r, uint32_t g, uint32_t b, uint32_t a) { return r | g << 8 | b << 16 | a << 24; }
+struct Expand {
+    uint32_t c3[8]{}, c4[16]{}, c5[32]{}, c6[64]{};
+    constexpr Expand() {
+        for (uint32_t i = 0; i < 8; i++) c3[i] = i * 255 / 7;
+        for (uint32_t i = 0; i < 16; i++) c4[i] = i * 17;
+        for (uint32_t i = 0; i < 32; i++) c5[i] = i * 255 / 31;
+        for (uint32_t i = 0; i < 64; i++) c6[i] = i * 255 / 63;
+    }
+};
+constexpr Expand kExpand;
+inline uint32_t load16(const uint8_t* p) { return (uint32_t)p[0] << 8 | p[1]; }
+inline uint32_t texel565(uint32_t v) {
+    return pack(kExpand.c5[v >> 11], kExpand.c6[v >> 5 & 63], kExpand.c5[v & 31], 255);
+}
+inline uint32_t texel5a3(uint32_t v) {
+    if (v & 0x8000) return pack(kExpand.c5[v >> 10 & 31], kExpand.c5[v >> 5 & 31], kExpand.c5[v & 31], 255);
+    return pack(kExpand.c4[v >> 8 & 15], kExpand.c4[v >> 4 & 15], kExpand.c4[v & 15], kExpand.c3[v >> 12 & 7]);
+}
+
+// Tiles of BW x BH texels, 32 bytes each; row(source row, target) writes one tile row.
+template <uint32_t BW, uint32_t BH, class Row>
+void each_tile(uint8_t* dst, uint32_t w, uint32_t h, const uint8_t* t, Row row) {
+    for (uint32_t y0 = 0; y0 < h; y0 += BH)
+        for (uint32_t x0 = 0; x0 < w; x0 += BW, t += 32)
+            for (uint32_t y = 0; y < BH; y++) {
+                uint32_t out[BW];
+                row(t + y * (32 / BH), out);
+                std::memcpy(dst + ((size_t)(y0 + y) * w + x0) * 4, out, sizeof out);
+            }
+}
+
+// Whole tiles only. False: not one of these formats.
+bool decode_blocks(uint8_t* dst, uint8_t format, uint32_t w, uint32_t h, const uint8_t* data,
+                   const std::vector<uint8_t>* tlut, uint8_t tlut_fmt) {
+    if (format == kCMPR) {
+        for (uint32_t y0 = 0; y0 < h; y0 += 8)
+            for (uint32_t x0 = 0; x0 < w; x0 += 8)
+                for (uint32_t sub = 0; sub < 4; sub++, data += 8) {
+                    const uint32_t a = load16(data), b = load16(data + 2);
+                    const uint32_t r0 = kExpand.c5[a >> 11], g0 = kExpand.c6[a >> 5 & 63], b0 = kExpand.c5[a & 31];
+                    const uint32_t r1 = kExpand.c5[b >> 11], g1 = kExpand.c6[b >> 5 & 63], b1 = kExpand.c5[b & 31];
+                    uint32_t pal[4] = {pack(r0, g0, b0, 255), pack(r1, g1, b1, 255), 0, 0};
+                    if (a > b) {
+                        pal[2] = pack((2 * r0 + r1) / 3, (2 * g0 + g1) / 3, (2 * b0 + b1) / 3, 255);
+                        pal[3] = pack((r0 + 2 * r1) / 3, (g0 + 2 * g1) / 3, (b0 + 2 * b1) / 3, 255);
+                    } else {
+                        pal[2] = pack((r0 + r1) / 2, (g0 + g1) / 2, (b0 + b1) / 2, 255);
+                    }
+                    uint8_t* d = dst + ((size_t)(y0 + (sub >> 1) * 4) * w + x0 + (sub & 1) * 4) * 4;
+                    for (uint32_t y = 0; y < 4; y++, d += (size_t)w * 4) {
+                        const uint32_t bits = data[4 + y];
+                        const uint32_t out[4] = {pal[bits >> 6], pal[bits >> 4 & 3], pal[bits >> 2 & 3], pal[bits & 3]};
+                        std::memcpy(d, out, sizeof out);
+                    }
+                }
+        return true;
+    }
+    const auto palette = [&](uint32_t* out, size_t n) {
+        for (size_t i = 0; i < n; i++) {
+            uint8_t px[4];
+            palette_entry(tlut, tlut_fmt, i, px);
+            std::memcpy(&out[i], px, 4);
+        }
+    };
+    if (format == kI4 || (format == kC4 && tlut)) {
+        uint32_t pal[16];
+        if (format == kC4) palette(pal, 16);
+        else
+            for (uint32_t i = 0; i < 16; i++) pal[i] = i * 0x11111111u;
+        each_tile<8, 8>(dst, w, h, data, [&](const uint8_t* s, uint32_t* out) {
+            for (int x = 0; x < 4; x++) out[2 * x] = pal[s[x] >> 4], out[2 * x + 1] = pal[s[x] & 15];
+        });
+        return true;
+    }
+    if (format == kC8 && tlut) {
+        uint32_t pal[256];
+        palette(pal, 256);
+        each_tile<8, 4>(dst, w, h, data, [&](const uint8_t* s, uint32_t* out) {
+            for (int x = 0; x < 8; x++) out[x] = pal[s[x]];
+        });
+        return true;
+    }
+    if (format == kRGB565) {
+        each_tile<4, 4>(dst, w, h, data, [](const uint8_t* s, uint32_t* out) {
+            for (int x = 0; x < 4; x++) out[x] = texel565(load16(s + 2 * x));
+        });
+        return true;
+    }
+    if (format == kRGB5A3) {
+        each_tile<4, 4>(dst, w, h, data, [](const uint8_t* s, uint32_t* out) {
+            for (int x = 0; x < 4; x++) out[x] = texel5a3(load16(s + 2 * x));
+        });
+        return true;
+    }
+    return false;
+}
+}  // namespace
 
 void decode_texture_to(uint8_t* dst, uint8_t format, uint32_t w, uint32_t h, const uint8_t* data, size_t dlen,
                        const std::vector<uint8_t>* tlut, uint8_t tlut_fmt) {
@@ -175,6 +282,7 @@ void decode_texture_to(uint8_t* dst, uint8_t format, uint32_t w, uint32_t h, con
         }
         return;
     }
+    if (full && decode_blocks(dst, format, w, h, data, tlut, tlut_fmt)) return;
     if (!full) std::memset(dst, 0, (size_t)w * h * 4);  // edge tiles and short data keep zero pixels
     auto put = [&](uint32_t x, uint32_t y, const uint8_t px[4]) {
         if (full || (x < w && y < h)) {
@@ -278,8 +386,7 @@ void decode_texture_to(uint8_t* dst, uint8_t format, uint32_t w, uint32_t h, con
                     uint8_t p0[4], p1[4];
                     rgb565(c0, p0);
                     rgb565(c1, p1);
-                    auto mix = [&](const uint8_t a[4], const uint8_t b[4], uint32_t wa, uint32_t wb,
-                                   uint8_t r[4]) {
+                    auto mix = [&](const uint8_t a[4], const uint8_t b[4], uint32_t wa, uint32_t wb, uint8_t r[4]) {
                         const uint32_t d = wa + wb;
                         for (int k = 0; k < 3; k++) r[k] = (uint8_t)(((uint32_t)a[k] * wa + (uint32_t)b[k] * wb) / d);
                         r[3] = 255;

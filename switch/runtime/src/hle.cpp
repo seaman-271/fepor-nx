@@ -15,7 +15,8 @@
 
 #include "fepor/rt.h"
 
-extern "C" int nxthp_decode(const void* file, int file_len, void* tileY, void* tileU, void* tileV, int* out_w, int* out_h);
+extern "C" int nxthp_decode(const void* file, int file_len, void* tileY, void* tileU, void* tileV, int* out_w,
+                            int* out_h);
 #ifndef __SWITCH__
 // Host tests build this file without the Switch FFmpeg object; playback is not
 // exercised there.
@@ -136,13 +137,14 @@ __attribute__((noinline)) void restore_wrapped(fepor::Context* c, uint32_t ctx) 
 
 // One guest CR byte represents two fields. Expand four bytes instead of
 // extracting 32 individual flags on each ordinary thread resume.
-struct CrPair { fepor::CRF hi, lo; };
+struct CrPair {
+    fepor::CRF hi, lo;
+};
 static_assert(sizeof(CrPair) == 8);
 struct CrTable {
     CrPair pairs[256]{};
     static constexpr fepor::CRF field(unsigned n) {
-        return {(uint8_t)(n >> 3 & 1), (uint8_t)(n >> 2 & 1),
-                (uint8_t)(n >> 1 & 1), (uint8_t)(n & 1)};
+        return {(uint8_t)(n >> 3 & 1), (uint8_t)(n >> 2 & 1), (uint8_t)(n >> 1 & 1), (uint8_t)(n & 1)};
     }
     constexpr CrTable() {
         for (unsigned i = 0; i < 256; ++i) pairs[i] = {field(i >> 4), field(i)};
@@ -151,8 +153,7 @@ struct CrTable {
 constexpr CrTable cr_table{};
 
 inline void restore_cr(fepor::CRF (&cr)[8], const uint8_t* bytes) {
-    for (int i = 0; i < 4; ++i)
-        std::memcpy(cr + 2*i, &cr_table.pairs[bytes[i]], sizeof(CrPair));
+    for (int i = 0; i < 4; ++i) std::memcpy(cr + 2 * i, &cr_table.pairs[bytes[i]], sizeof(CrPair));
 }
 
 inline uint32_t save_cr(const fepor::CRF (&cr)[8]) {
@@ -216,9 +217,7 @@ inline void restore(fepor::Context* c, uint32_t ctx) {
 
 extern "C" int fepor_call_unwindable(fepor::HostFn f, fepor::Context* c);
 
-bool hle_run(fepor::HostFn f, fepor::Context* c) {
-    return fepor_call_unwindable(f, c) == 1;
-}
+bool hle_run(fepor::HostFn f, fepor::Context* c) { return fepor_call_unwindable(f, c) == 1; }
 
 void hle_dump_log() {
     std::lock_guard<std::mutex> lk(g_log_mu);
@@ -343,7 +342,7 @@ extern "C" void fepor_hle_OSLoadContext(fepor::Context* c) {
     c->spr[kSprHleStatus] = tok.after_irq ? 1u : 0u;
 }
 
-// ---- V37: soft reset
+// ---- Soft reset
 namespace fepor::rt {
 namespace {
 std::jmp_buf g_restart;
@@ -428,17 +427,17 @@ extern "C" void fepor_hle_THPVideoDecode(fepor::Context* c) {
         elapsed += profile_ns() - thp_start;
         if (++frames == 1) log_printf("THP: native decode active, first frame %dx%d\n", w, h);
         if (frames % 60 == 0) {
-            log_printf("THP: %u decoded, %d errors, last 60 avg %.2f ms/frame\n",
-                       frames, errs, double(elapsed) / 60000000.0);
+            log_printf("THP: %u decoded, %d errors, last 60 avg %.2f ms/frame\n", frames, errs,
+                       double(elapsed) / 60000000.0);
             elapsed = 0;
         }
     }
     c->r[3] = (uint32_t)rc;
 }
 
-// V7: guest OSReport (0x80205fac) mirrored into the log. The game's own
+// Guest OSReport (0x80205fac) mirrored into the log. The game's own
 // warnings (for example "ABORTING FRAME" when the draw-done token times out
-// at the end of a map frame) were invisible before. Integer arguments come
+// at the end of a map frame) appear nowhere else. Integer arguments come
 // from r4..r10; float arguments are not decoded. Rate limited so a chatty
 // caller cannot stall the guest thread on SD writes.
 extern "C" void fepor_osreport(fepor::Context* c) {
@@ -451,21 +450,32 @@ extern "C" void fepor_osreport(fepor::Context* c) {
         window = now;
         lines = dropped = 0;
     }
-    if (++lines > 32) { ++dropped; return; }
+    if (++lines > 32) {
+        ++dropped;
+        return;
+    }
     const uint8_t* ram = machine().ram.data();
     auto gstr = [&](uint32_t ea, char* out, size_t cap) {
         size_t n = 0;
         const uint32_t p = ea & 0x3FFFFFFFu;
-        while (n + 1 < cap && p + n < kRamSize && ram[p + n]) { out[n] = (char)ram[p + n]; ++n; }
+        while (n + 1 < cap && p + n < kRamSize && ram[p + n]) {
+            out[n] = (char)ram[p + n];
+            ++n;
+        }
         out[n] = 0;
     };
     char fmt[256], out[512];
     gstr(c->r[3], fmt, sizeof fmt);
     size_t o = 0;
     int arg = 4;
-    auto put = [&](const char* t) { while (*t && o + 1 < sizeof out) out[o++] = *t++; };
+    auto put = [&](const char* t) {
+        while (*t && o + 1 < sizeof out) out[o++] = *t++;
+    };
     for (const char* f = fmt; *f && o + 1 < sizeof out; ++f) {
-        if (*f != '%') { out[o++] = *f; continue; }
+        if (*f != '%') {
+            out[o++] = *f;
+            continue;
+        }
         // Copy flags/width/precision, drop length modifiers, then format one argument.
         char spec[16] = "%";
         size_t k = 1;
@@ -475,22 +485,31 @@ extern "C" void fepor_osreport(fepor::Context* c) {
         if (!*f) break;
         const char conv = *f;
         char tmp[300];
-        if (conv == '%') { put("%"); continue; }
-        if (std::strchr("eEfgGaA", conv)) { put("<float>"); continue; }
+        if (conv == '%') {
+            put("%");
+            continue;
+        }
+        if (std::strchr("eEfgGaA", conv)) {
+            put("<float>");
+            continue;
+        }
         const uint32_t v = arg <= 10 ? c->r[arg++] : 0;
         if (conv == 's') {
             char sv[256];
             gstr(v, sv, sizeof sv);
-            spec[k++] = 's'; spec[k] = 0;
+            spec[k++] = 's';
+            spec[k] = 0;
             std::snprintf(tmp, sizeof tmp, spec, sv);
         } else if (std::strchr("diuxXoc", conv)) {
-            spec[k++] = conv; spec[k] = 0;
+            spec[k++] = conv;
+            spec[k] = 0;
             if (conv == 'd' || conv == 'i') std::snprintf(tmp, sizeof tmp, spec, (int)v);
             else std::snprintf(tmp, sizeof tmp, spec, (unsigned)v);
         } else if (conv == 'p') {
             std::snprintf(tmp, sizeof tmp, "0x%08x", (unsigned)v);
         } else {
-            tmp[0] = conv; tmp[1] = 0;
+            tmp[0] = conv;
+            tmp[1] = 0;
         }
         put(tmp);
     }

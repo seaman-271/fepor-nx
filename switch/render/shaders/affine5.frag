@@ -3,7 +3,7 @@
 // texture * vertex colour into rg1/rg2, stage 2 blends them with a mask
 // texture and sets alpha from the stage-2 KONST value, stage 3/4 multiply two
 // more textures). Selected only for the exact TEV state checked in
-// is_tev5() in render_dk.cpp; every operation and clamp is the same as the
+// is_tev5() in tev_spec.h; every operation and clamp is the same as the
 // generic shader in fepor.frag for those constants.
 layout(location = 0) in vec4 v_col0;
 layout(location = 2) in vec3 v_uv0;

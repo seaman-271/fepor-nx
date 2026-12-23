@@ -82,23 +82,21 @@ void trace_init(Trace& t) {
     }
 }
 
-// V29: background log.
-// Each log line used to be one write() to the SD card on the thread that logged
-// it. The renderer prints about 25 lines every two seconds and the GX worker
-// prints its own, and while the game loads from the same card one write can take
-// over a second: the frame queue filled, the GX worker stopped and the game's
-// GPU watchdog aborted the frame (the V28 freezes). After log_async_start() the
-// lines go to a memory ring and a low-priority thread writes them in batches.
+// Background log.
+// While the game loads from the SD card, writing one line to it can take over a
+// second. If the renderer or the GX worker waited for that, the frame queue would
+// fill and the game's GPU watchdog would abort the frame. After log_async_start()
+// the lines go to a memory ring and a low-priority thread writes them in batches.
 namespace {
 constexpr size_t kLogRing = 256 * 1024;
 constexpr size_t kLogBatch = 32 * 1024;
 constexpr uint32_t kLogPeriodMs = 4000;
-std::mutex g_log_mutex;        // ring bookkeeping; never held during I/O
-std::mutex g_log_io;           // one writer at a time
+std::mutex g_log_mutex;  // ring bookkeeping; never held during I/O
+std::mutex g_log_io;     // one writer at a time
 char g_log_ring[kLogRing];
 std::atomic<uint64_t> g_log_head{0}, g_log_tail{0};  // bytes appended / written
-uint64_t g_log_lost = 0;       // lines dropped because the ring was full
-uint64_t g_log_slowest = 0;    // longest batch write since the last report, ns
+uint64_t g_log_lost = 0;                             // lines dropped because the ring was full
+uint64_t g_log_slowest = 0;                          // longest batch write since the last report, ns
 std::atomic<bool> g_log_async{false};
 
 void write_all(const char* p, size_t len) {
@@ -131,7 +129,8 @@ void* log_writer(void*) {
         // Short sleeps so a burst cannot fill the ring; one write per period.
         for (uint32_t ms = 0; ms < kLogPeriodMs; ms += 250) {
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
-            if (g_log_head.load(std::memory_order_acquire) - g_log_tail.load(std::memory_order_relaxed) >= kLogBatch) break;
+            if (g_log_head.load(std::memory_order_acquire) - g_log_tail.load(std::memory_order_relaxed) >= kLogBatch)
+                break;
         }
         const uint64_t t0 = profile_ns();
         log_flush();
@@ -144,8 +143,8 @@ void* log_writer(void*) {
         }
         g_log_slowest = std::max(g_log_slowest, took);
         if (g_log_slowest >= 50000000ull || lost) {
-            log_printf("log: SD write took %.0f ms in the background, %llu lines lost\n",
-                       (double)g_log_slowest / 1e6, (unsigned long long)lost);
+            log_printf("log: SD write took %.0f ms in the background, %llu lines lost\n", (double)g_log_slowest / 1e6,
+                       (unsigned long long)lost);
             g_log_slowest = 0;
         }
     }

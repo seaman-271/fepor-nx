@@ -50,8 +50,7 @@ struct TexView {
     uint32_t w = 0, h = 0;
 };
 
-void sample_tex(const TexView& t, float u, float v, uint8_t wrap_s, uint8_t wrap_t, bool linear,
-                float out[4]) {
+void sample_tex(const TexView& t, float u, float v, uint8_t wrap_s, uint8_t wrap_t, bool linear, float out[4]) {
     if (!t.rgba || t.w == 0 || t.h == 0) {
         out[0] = out[1] = out[2] = out[3] = 1.0f;
         return;
@@ -141,26 +140,49 @@ float tev_scale(uint32_t s) {
 }
 
 // Returns false when the alpha test discards the pixel.
-bool eval_tev(const GxRenderState& s, const float c0[4], const float c1[4], const float uv[8][3],
-              const TexView texv[8], float out[4]) {
+bool eval_tev(const GxRenderState& s, const float c0[4], const float c1[4], const float uv[8][3], const TexView texv[8],
+              float out[4]) {
     float rg[4][4];
     for (int i = 0; i < 4; i++)
         for (int k = 0; k < 4; k++) rg[i][k] = (float)s.tev_regs[i][k] / 255.0f;
 
-    auto color_arg = [&](uint32_t code, const GxTevStage& st, const float tex[4], const float ras[4],
-                         float o[3]) {
+    auto color_arg = [&](uint32_t code, const GxTevStage& st, const float tex[4], const float ras[4], float o[3]) {
         switch (code) {
-            case 0: o[0] = rg[0][0]; o[1] = rg[0][1]; o[2] = rg[0][2]; break;
+            case 0:
+                o[0] = rg[0][0];
+                o[1] = rg[0][1];
+                o[2] = rg[0][2];
+                break;
             case 1: o[0] = o[1] = o[2] = rg[0][3]; break;
-            case 2: o[0] = rg[1][0]; o[1] = rg[1][1]; o[2] = rg[1][2]; break;
+            case 2:
+                o[0] = rg[1][0];
+                o[1] = rg[1][1];
+                o[2] = rg[1][2];
+                break;
             case 3: o[0] = o[1] = o[2] = rg[1][3]; break;
-            case 4: o[0] = rg[2][0]; o[1] = rg[2][1]; o[2] = rg[2][2]; break;
+            case 4:
+                o[0] = rg[2][0];
+                o[1] = rg[2][1];
+                o[2] = rg[2][2];
+                break;
             case 5: o[0] = o[1] = o[2] = rg[2][3]; break;
-            case 6: o[0] = rg[3][0]; o[1] = rg[3][1]; o[2] = rg[3][2]; break;
+            case 6:
+                o[0] = rg[3][0];
+                o[1] = rg[3][1];
+                o[2] = rg[3][2];
+                break;
             case 7: o[0] = o[1] = o[2] = rg[3][3]; break;
-            case 8: o[0] = tex[0]; o[1] = tex[1]; o[2] = tex[2]; break;
+            case 8:
+                o[0] = tex[0];
+                o[1] = tex[1];
+                o[2] = tex[2];
+                break;
             case 9: o[0] = o[1] = o[2] = tex[3]; break;
-            case 10: o[0] = ras[0]; o[1] = ras[1]; o[2] = ras[2]; break;
+            case 10:
+                o[0] = ras[0];
+                o[1] = ras[1];
+                o[2] = ras[2];
+                break;
             case 11: o[0] = o[1] = o[2] = ras[3]; break;
             case 12: o[0] = o[1] = o[2] = 1.0f; break;
             case 13: o[0] = o[1] = o[2] = 0.5f; break;
@@ -236,10 +258,10 @@ bool eval_tev(const GxRenderState& s, const float c0[4], const float c1[4], cons
                     const float vb = std::floor(ib[1] * 255.0f + 0.5f) * 256.0f + vb0;
                     cond = gt ? va > vb : va == vb;
                 } else {
-                    const float va = std::floor(ia[2] * 255.0f + 0.5f) * 65536.0f +
-                                     std::floor(ia[1] * 255.0f + 0.5f) * 256.0f + va0;
-                    const float vb = std::floor(ib[2] * 255.0f + 0.5f) * 65536.0f +
-                                     std::floor(ib[1] * 255.0f + 0.5f) * 256.0f + vb0;
+                    const float va =
+                        std::floor(ia[2] * 255.0f + 0.5f) * 65536.0f + std::floor(ia[1] * 255.0f + 0.5f) * 256.0f + va0;
+                    const float vb =
+                        std::floor(ib[2] * 255.0f + 0.5f) * 65536.0f + std::floor(ib[1] * 255.0f + 0.5f) * 256.0f + vb0;
                     cond = gt ? va > vb : va == vb;
                 }
                 for (int k = 0; k < 3; k++) cres[k] = id[k] + (cond ? ic[k] : 0.0f);
@@ -255,8 +277,7 @@ bool eval_tev(const GxRenderState& s, const float c0[4], const float c1[4], cons
         if (cclamp == 1) {
             for (int k = 0; k < 3; k++) cres[k] = std::clamp(cres[k], 0.0f, 1.0f);
         } else {
-            for (int k = 0; k < 3; k++)
-                cres[k] = std::clamp(cres[k], -1024.0f / 255.0f, 1023.0f / 255.0f);
+            for (int k = 0; k < 3; k++) cres[k] = std::clamp(cres[k], -1024.0f / 255.0f, 1023.0f / 255.0f);
         }
 
         // alpha combiner
@@ -353,7 +374,7 @@ float clip_plane(int pl, const Vertex& v) {
 struct EfbCopyTex {
     uint32_t addr = 0;
     uint32_t width = 0, height = 0;  // texture size the game samples with (half_scale halves these)
-    uint32_t img_w = 0, img_h = 0;  // pixels in rgba
+    uint32_t img_w = 0, img_h = 0;   // pixels in rgba
     std::vector<uint8_t> rgba;
     size_t ram_len = 0;
     uint64_t ram_fp = 0;
@@ -383,12 +404,11 @@ public:
 private:
     TexView texture_image(const GxTextureDesc& desc, const uint8_t* ram, const GxTluts& tluts);
     void write_dump(const GxCopyEfb& c);
-    void raster_pixel(int px, int py, float depth, const float c0[4], const float c1[4],
-                      const float uv[8][3], const GxRenderState& s, const TexView tv[8]);
-    void draw_triangle(const Vertex& a, const Vertex& b, const Vertex& c, const GxRenderState& s,
-                       const TexView tv[8], bool used[8]);
-    void draw_line(const Vertex& a, const Vertex& b, const GxRenderState& s, const TexView tv[8],
-                   bool used[8]);
+    void raster_pixel(int px, int py, float depth, const float c0[4], const float c1[4], const float uv[8][3],
+                      const GxRenderState& s, const TexView tv[8]);
+    void draw_triangle(const Vertex& a, const Vertex& b, const Vertex& c, const GxRenderState& s, const TexView tv[8],
+                       bool used[8]);
+    void draw_line(const Vertex& a, const Vertex& b, const GxRenderState& s, const TexView tv[8], bool used[8]);
     void draw_point(const Vertex& v, const GxRenderState& s, const TexView tv[8], bool used[8]);
     void clear_tex_cache();
 
@@ -403,7 +423,8 @@ private:
     bool dump_enabled_ = false;
     int dump_every_ = 1;
     // FEPOR_DUMP_FROM: draw nothing before this frame (reaches a late scene fast).
-    uint64_t dump_from_ = std::getenv("FEPOR_DUMP_FROM") ? std::strtoull(std::getenv("FEPOR_DUMP_FROM"), nullptr, 10) : 0;
+    uint64_t dump_from_ =
+        std::getenv("FEPOR_DUMP_FROM") ? std::strtoull(std::getenv("FEPOR_DUMP_FROM"), nullptr, 10) : 0;
     bool fog_enabled_ = !std::getenv("FEPOR_NO_FOG");
     uint64_t frame_ = 0;
     bool logged_first_ = false;
@@ -414,17 +435,13 @@ void SoftwareRenderer::clear_tex_cache() {
     cache_bytes_ = 0;
 }
 
-TexView SoftwareRenderer::texture_image(const GxTextureDesc& d, const uint8_t* ram,
-                                        const GxTluts& tluts) {
-    if (d.width == 0 || d.height == 0 || d.width > 1024 || d.height > 1024)
-        return TexView{white_.data(), 1, 1};
+TexView SoftwareRenderer::texture_image(const GxTextureDesc& d, const uint8_t* ram, const GxTluts& tluts) {
+    if (d.width == 0 || d.height == 0 || d.width > 1024 || d.height > 1024) return TexView{white_.data(), 1, 1};
     const uint32_t a = d.addr & 0x01FFFFFFu;
     for (size_t i = 0; i < efb_textures_.size(); i++) {
         EfbCopyTex& t = efb_textures_[i];
         if (t.addr == d.addr && t.width == d.width && t.height == d.height) {
-            const uint64_t now = (a <= kRamLimit && t.ram_len <= kRamLimit - a)
-                                     ? fnv1a(ram + a, t.ram_len)
-                                     : 0;
+            const uint64_t now = (a <= kRamLimit && t.ram_len <= kRamLimit - a) ? fnv1a(ram + a, t.ram_len) : 0;
             if (now == t.ram_fp) return TexView{t.rgba.data(), t.img_w, t.img_h};
             efb_textures_.erase(efb_textures_.begin() + (ptrdiff_t)i);
             break;
@@ -472,8 +489,7 @@ TexView SoftwareRenderer::texture_image(const GxTextureDesc& d, const uint8_t* r
     auto it = tex_cache_.find(key);
     if (it != tex_cache_.end()) return TexView{it->second.data(), d.width, d.height};
     std::vector<uint8_t> rgba;
-    decode_texture(d.format, d.width, d.height, ram + a, size, indexed ? pal : nullptr,
-                   d.tlut_format, rgba);
+    decode_texture(d.format, d.width, d.height, ram + a, size, indexed ? pal : nullptr, d.tlut_format, rgba);
     cache_bytes_ += rgba.size();
     auto ins = tex_cache_.emplace(key, std::move(rgba));
     return TexView{ins.first->second.data(), d.width, d.height};
@@ -519,7 +535,7 @@ void SoftwareRenderer::raster_pixel(int px, int py, float depth, const float c0[
     if (s.fog.on() && fog_enabled_) apply_fog(s.fog, px, depth, out);
     uint8_t* dst = &color_[idx * 4];
     uint32_t bm = s.blend_mode;
-    if (bm & 0x800u) bm = (bm & ~0x7e0u) | 0x121u;  // V37: subtract ignores enable and factors
+    if (bm & 0x800u) bm = (bm & ~0x7e0u) | 0x121u;  // subtract ignores enable and factors
     if (bm & 1) {
         const float dcol[4] = {dst[0] / 255.0f, dst[1] / 255.0f, dst[2] / 255.0f, dst[3] / 255.0f};
         const uint32_t sf = (bm >> 8) & 7, df = (bm >> 5) & 7;
@@ -568,8 +584,8 @@ void SoftwareRenderer::raster_pixel(int px, int py, float depth, const float c0[
     if ((zm >> 4) & 1) depth_[idx] = depth;
 }
 
-void SoftwareRenderer::draw_triangle(const Vertex& va, const Vertex& vb, const Vertex& vc,
-                                     const GxRenderState& s, const TexView tv[8], bool used[8]) {
+void SoftwareRenderer::draw_triangle(const Vertex& va, const Vertex& vb, const Vertex& vc, const GxRenderState& s,
+                                     const TexView tv[8], bool used[8]) {
     Vertex poly[16], next[16];  // a clipped triangle can grow to 9 vertices
     poly[0] = va;
     poly[1] = vb;
@@ -666,8 +682,7 @@ void SoftwareRenderer::draw_triangle(const Vertex& va, const Vertex& vb, const V
                 for (int u = 0; u < 8; u++) {
                     if (!used[u]) continue;
                     for (int k = 0; k < 3; k++)
-                        uv[u][k] = (l0 * A.uv[u][k] * A.iw + l1 * B.uv[u][k] * B.iw +
-                                    l2 * C.uv[u][k] * C.iw) * iws;
+                        uv[u][k] = (l0 * A.uv[u][k] * A.iw + l1 * B.uv[u][k] * B.iw + l2 * C.uv[u][k] * C.iw) * iws;
                 }
                 raster_pixel(px, py, depth, c0, c1, uv, s, tv);
             }
@@ -675,8 +690,8 @@ void SoftwareRenderer::draw_triangle(const Vertex& va, const Vertex& vb, const V
     }
 }
 
-void SoftwareRenderer::draw_line(const Vertex& a, const Vertex& b, const GxRenderState& s,
-                                 const TexView tv[8], bool used[8]) {
+void SoftwareRenderer::draw_line(const Vertex& a, const Vertex& b, const GxRenderState& s, const TexView tv[8],
+                                 bool used[8]) {
     // clip the segment against the six clip planes (Liang-Barsky)
     float t0 = 0.0f, t1 = 1.0f;
     bool keep = true;
@@ -734,8 +749,7 @@ void SoftwareRenderer::draw_line(const Vertex& a, const Vertex& b, const GxRende
     }
 }
 
-void SoftwareRenderer::draw_point(const Vertex& v, const GxRenderState& s, const TexView tv[8],
-                                  bool used[8]) {
+void SoftwareRenderer::draw_point(const Vertex& v, const GxRenderState& s, const TexView tv[8], bool used[8]) {
     for (int pl = 0; pl < 6; pl++)
         if (clip_plane(pl, v) < 0.0f) return;
     if (!(v.pos[3] > 1e-7f)) return;
@@ -783,8 +797,7 @@ void SoftwareRenderer::on_draw(GxDrawCall& d, const uint8_t* ram, const GxTluts&
     const size_t n = verts.size();
     switch (d.prim) {
         case GxPrim::Triangles:
-            for (size_t i = 0; i + 2 < n; i += 3)
-                draw_triangle(verts[i], verts[i + 1], verts[i + 2], s, tv, used_uv);
+            for (size_t i = 0; i + 2 < n; i += 3) draw_triangle(verts[i], verts[i + 1], verts[i + 2], s, tv, used_uv);
             break;
         case GxPrim::Quads:
             for (size_t q = 0; q + 3 < n; q += 4) {
@@ -799,8 +812,7 @@ void SoftwareRenderer::on_draw(GxDrawCall& d, const uint8_t* ram, const GxTluts&
             }
             break;
         case GxPrim::TriangleFan:
-            for (size_t i = 2; i < n; i++)
-                draw_triangle(verts[0], verts[i - 1], verts[i], s, tv, used_uv);
+            for (size_t i = 2; i < n; i++) draw_triangle(verts[0], verts[i - 1], verts[i], s, tv, used_uv);
             break;
         case GxPrim::Lines:
             for (size_t i = 0; i + 1 < n; i += 2) draw_line(verts[i], verts[i + 1], s, tv, used_uv);
@@ -822,8 +834,7 @@ void SoftwareRenderer::on_copy(const GxCopyEfb& c, const uint8_t* ram, const GxT
         hash_memo_.clear();
         if (!logged_first_) {
             logged_first_ = true;
-            log_printf("render: first frame presented (%ux%u at %u,%u)\n", c.width, c.height, c.x,
-                         c.y);
+            log_printf("render: first frame presented (%ux%u at %u,%u)\n", c.width, c.height, c.x, c.y);
         }
         if (dump_enabled_ && frame_ % (uint64_t)dump_every_ == 0) write_dump(c);
     } else {
@@ -851,17 +862,15 @@ void SoftwareRenderer::on_copy(const GxCopyEfb& c, const uint8_t* ram, const GxT
         t.ram_len = copy_image_size(c.format, t.width, t.height);
         const uint32_t a = c.dest & 0x01FFFFFFu;
         t.ram_fp = (a <= kRamLimit && t.ram_len <= kRamLimit - a) ? fnv1a(ram + a, t.ram_len) : 0;
-        efb_textures_.erase(
-            std::remove_if(efb_textures_.begin(), efb_textures_.end(),
-                           [&](const EfbCopyTex& e) { return e.addr == c.dest; }),
-            efb_textures_.end());
+        efb_textures_.erase(std::remove_if(efb_textures_.begin(), efb_textures_.end(),
+                                           [&](const EfbCopyTex& e) { return e.addr == c.dest; }),
+                            efb_textures_.end());
         efb_textures_.push_back(std::move(t));
         if (efb_textures_.size() > 64) efb_textures_.erase(efb_textures_.begin());
     }
     if (c.clear) {
         if (c.color_update || c.alpha_update) {
-            const uint8_t r = c.clear_color[0], g = c.clear_color[1], b = c.clear_color[2],
-                          a = c.clear_color[3];
+            const uint8_t r = c.clear_color[0], g = c.clear_color[1], b = c.clear_color[2], a = c.clear_color[3];
             for (size_t i = 0; i < (size_t)kEfbW * kEfbH; i++) {
                 color_[i * 4 + 0] = r;
                 color_[i * 4 + 1] = g;
@@ -879,10 +888,8 @@ void SoftwareRenderer::on_copy(const GxCopyEfb& c, const uint8_t* ram, const GxT
 void SoftwareRenderer::write_dump(const GxCopyEfb& c) {
     const uint32_t x = std::min<uint32_t>(c.x, (uint32_t)kEfbW - 1);
     const uint32_t y = std::min<uint32_t>(c.y, (uint32_t)kEfbH - 1);
-    const uint32_t w = std::min<uint32_t>(std::clamp<uint32_t>(c.width, 1, (uint32_t)kEfbW),
-                                          (uint32_t)kEfbW - x);
-    const uint32_t h = std::min<uint32_t>(std::clamp<uint32_t>(c.height, 1, (uint32_t)kEfbH),
-                                          (uint32_t)kEfbH - y);
+    const uint32_t w = std::min<uint32_t>(std::clamp<uint32_t>(c.width, 1, (uint32_t)kEfbW), (uint32_t)kEfbW - x);
+    const uint32_t h = std::min<uint32_t>(std::clamp<uint32_t>(c.height, 1, (uint32_t)kEfbH), (uint32_t)kEfbH - y);
     char name[64];
     std::snprintf(name, sizeof name, "frame_%05llu.ppm", (unsigned long long)frame_);
     const std::string path = dump_dir_ + "/" + name;

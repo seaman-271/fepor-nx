@@ -188,9 +188,9 @@ int main(int argc, char** argv) {
             for (int n = 0; n < 4; n++) {
                 GxTevStage& st = s.tev[n];
                 st.color_env = color_env(10, 15, 15, 15, 0, 0, 1, 0, 0);
-                st.alpha_env = alpha_env((uint32_t)(n % 7), (uint32_t)((n + 1) % 5), (uint32_t)((n + 2) % 5),
-                                         (uint32_t)((n + 3) % 5), 3, (uint32_t)op, (uint32_t)(n & 1),
-                                         (uint32_t)scale, 0);
+                st.alpha_env =
+                    alpha_env((uint32_t)(n % 7), (uint32_t)((n + 1) % 5), (uint32_t)((n + 2) % 5),
+                              (uint32_t)((n + 3) % 5), 3, (uint32_t)op, (uint32_t)(n & 1), (uint32_t)scale, 0);
                 st.chan = (uint8_t)(n & 1);
                 st.tex_enable = (uint8_t)(n == 2);
                 st.texmap = (uint8_t)(n & 7);
@@ -242,7 +242,7 @@ int main(int argc, char** argv) {
             st.color_env = color_env(10, 8, 0, 9, 0, 0, 1, 0, (uint32_t)(n & 3));
             st.alpha_env = alpha_env(5, 0, 4, 5, 0, 0, 1, 0, (uint32_t)(n & 3));
             // Raster reads swap table (ae & 3), texture reads (ae >> 2) & 3.
-            if (n < 4) st.alpha_env = (st.alpha_env & ~3u) | (uint32_t)n;            // raster tables 0..3
+            if (n < 4) st.alpha_env = (st.alpha_env & ~3u) | (uint32_t)n;                // raster tables 0..3
             else st.alpha_env = (st.alpha_env & ~(3u << 2)) | ((uint32_t)(n - 4) << 2);  // texture tables 0..3
             st.chan = (uint8_t)(n & 1);
             st.tex_enable = 1;
@@ -255,7 +255,8 @@ int main(int argc, char** argv) {
     // Alpha test: compare modes 0..7 and logic 0..3 (always-pass, fail, and
     // mixed). Also the alpha test after a stage that writes PREV alpha.
     {
-        const uint32_t comps[][3] = {{0, 6, 0}, {1, 2, 1}, {3, 4, 2}, {5, 6, 3}, {4, 7, 0}, {7, 7, 1}, {7, 7, 2}, {7, 7, 3}};
+        const uint32_t comps[][3] = {{0, 6, 0}, {1, 2, 1}, {3, 4, 2}, {5, 6, 3},
+                                     {4, 7, 0}, {7, 7, 1}, {7, 7, 2}, {7, 7, 3}};
         for (int i = 0; i < 8; i++) {
             GxRenderState s;
             default_swaps(s);

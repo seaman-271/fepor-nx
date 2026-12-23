@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// V19: TEV shader specialisation key, shared by the Switch renderer and the PC
+// TEV shader specialisation key, shared by the Switch renderer and the PC
 // queue test (which collects the keys the game uses, see FEPOR_SPEC_OUT).
 //
 // The generic shaders (fepor.frag / fepor1.frag / fepor_fast.frag) branch on
@@ -37,10 +37,10 @@ inline uint32_t fast_mode_for(const GxRenderState& st) {
     if ((t.alpha_env & 0x0F) != 0 || !swap0_identity(st)) return 0;
     const uint32_t ce = t.color_env, ae = t.alpha_env;
     const bool ce_prod = ce == 0x0008f8af || ce == 0x0008fa8f;  // tex.rgb * ras.rgb
-    const bool ce_ras = ce == 0x0008fffa;                        // ras.rgb
-    const bool ae_texras = ae == 0x0008f2f0;                     // tex.a * ras.a
-    const bool ae_ras = ae == 0x0008ffd0;                        // ras.a
-    const bool ae_ka = ae == 0x0008ffe0;                         // KONST alpha
+    const bool ce_ras = ce == 0x0008fffa;                       // ras.rgb
+    const bool ae_texras = ae == 0x0008f2f0;                    // tex.a * ras.a
+    const bool ae_ras = ae == 0x0008ffd0;                       // ras.a
+    const bool ae_ka = ae == 0x0008ffe0;                        // KONST alpha
     if (t.tex_enable) {
         if (ce_prod && ae_texras) return 1;
         if (ce_prod && ae_ras) return 3;
@@ -56,19 +56,18 @@ inline uint32_t fast_mode_for(const GxRenderState& st) {
 inline bool is_shadow_2stage(const GxRenderState& st) {
     const GxTevStage& a = st.tev[0];
     const GxTevStage& b = st.tev[1];
-    return a.color_env == 0x0008ffff && a.alpha_env == 0x00009ff0 &&
-           b.color_env == 0x0008fff0 && b.alpha_env == 0x00049f80 &&
-           a.tex_enable && b.tex_enable && (a.texmap & 7) == 0 && (b.texmap & 7) == 1 &&
-           (a.texcoord & 7) == 0 && (b.texcoord & 7) == 1 &&
-           ((a.alpha_env & 0x0F) == 0) && ((b.alpha_env & 0x0F) == 0) && swap0_identity(st);
+    return a.color_env == 0x0008ffff && a.alpha_env == 0x00009ff0 && b.color_env == 0x0008fff0 &&
+           b.alpha_env == 0x00049f80 && a.tex_enable && b.tex_enable && (a.texmap & 7) == 0 && (b.texmap & 7) == 1 &&
+           (a.texcoord & 7) == 0 && (b.texcoord & 7) == 1 && ((a.alpha_env & 0x0F) == 0) &&
+           ((b.alpha_env & 0x0F) == 0) && swap0_identity(st);
 }
 
 // Exact TEV stage descriptor check for the specialised multi-stage shaders:
 // texture enabled, identity texture/raster swizzle (alpha_env bits 0..3 = 0),
 // vertex colour channel 0, fixed texture map and coordinate set.
 inline bool tev_stage_is(const GxTevStage& t, uint32_t ce, uint32_t ae, uint32_t map, uint32_t tc) {
-    return t.color_env == ce && t.alpha_env == ae && t.tex_enable && (t.texmap & 7) == map &&
-           (t.texcoord & 7) == tc && (t.chan & 3) == 0 && (t.alpha_env & 0x0F) == 0;
+    return t.color_env == ce && t.alpha_env == ae && t.tex_enable && (t.texmap & 7) == map && (t.texcoord & 7) == tc &&
+           (t.chan & 3) == 0 && (t.alpha_env & 0x0F) == 0;
 }
 
 // The four multi-stage TEV states that dominate 3D scene draws (a TEV state
@@ -96,7 +95,7 @@ inline bool is_tev3(const GxRenderState& st) {
            tev_stage_is(st.tev[1], 0x0038f8a0, 0x0008ff80, 1, 1) &&
            tev_stage_is(st.tev[2], 0x0008f8d0, 0x000cf300, 2, 2);
 }
-// V12: 0x00780000 (compare 0 never OR compare 1 always) always passes; the
+// 0x00780000 (compare 0 never OR compare 1 always) always passes; the
 // shaders test aq >= aref.x with aref.x = 0 for it, which also always passes.
 inline bool is_tev2(const GxRenderState& st) {
     return (st.alpha_compare == 0x00460080 || st.alpha_compare == 0x00780000) && swap0_identity(st) &&
@@ -104,7 +103,7 @@ inline bool is_tev2(const GxRenderState& st) {
            tev_stage_is(st.tev[1], 0x0008f08f, 0x000cff80, 1, 1);
 }
 
-// V12: map overlay state (see shaders/direct_3b.frag). Direct path only.
+// Map overlay state (see shaders/direct_3b.frag). Direct path only.
 inline bool is_tev3b(const GxRenderState& st) {
     return st.alpha_compare == 0x00440000 && swap0_identity(st) &&
            tev_stage_is(st.tev[0], 0x0008f8af, 0x0008f2f0, 0, 0) &&
@@ -168,11 +167,15 @@ inline void canonical_alpha(uint32_t c0, uint32_t c1, uint32_t logic, uint32_t o
     const int a = cst(c0), b = cst(c1);
     if (a >= 0 && b >= 0) {
         const uint32_t v = op(a, b) ? 7 : 0;
-        out[0] = v; out[1] = v; out[2] = 0;
+        out[0] = v;
+        out[1] = v;
+        out[2] = 0;
         return;
     }
     if (a < 0 && b < 0) {
-        out[0] = c0; out[1] = c1; out[2] = logic;
+        out[0] = c0;
+        out[1] = c1;
+        out[2] = logic;
         return;
     }
     // one constant k, one variable comparison x: result is const, x, or not x
@@ -183,7 +186,9 @@ inline void canonical_alpha(uint32_t c0, uint32_t c1, uint32_t logic, uint32_t o
     uint32_t xc;
     if (f0 == f1) {
         const uint32_t v = f0 ? 7 : 0;
-        out[0] = v; out[1] = v; out[2] = 0;
+        out[0] = v;
+        out[1] = v;
+        out[2] = 0;
         return;
     }
     xc = f1 ? x : inv(x);
@@ -207,8 +212,8 @@ inline void make_key(const GxRenderState& st, uint32_t used_tex, const int32_t e
         const uint32_t map = one ? 0 : m, tc = one ? 0 : (t.texcoord & 7);
         k.w[2 + 3 * n] = t.color_env & 0xFFFFFF;
         k.w[3 + 3 * n] = t.alpha_env & 0xFFFFFF;
-        k.w[4 + 3 * n] = (t.tex_enable ? 1u : 0u) | (map << 1) | (tc << 4) | ((uint32_t)(t.chan & 3) << 7) |
-                         (copy ? 1u << 9 : 0u);
+        k.w[4 + 3 * n] =
+            (t.tex_enable ? 1u : 0u) | (map << 1) | (tc << 4) | ((uint32_t)(t.chan & 3) << 7) | (copy ? 1u << 9 : 0u);
         if ((t.chan & 3) < 2) tables |= 1u << (t.alpha_env & 3);
         if (t.tex_enable) tables |= 1u << ((t.alpha_env >> 2) & 3);
     }

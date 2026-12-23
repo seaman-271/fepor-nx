@@ -214,8 +214,7 @@ void switch_to(State& s, int me, int other, const ParkToken& token, const SavedW
             sched_fatal("guest thread host stack exhausted");
         (void)probe;
     }
-    if (ot.stack &&
-        __builtin_expect(ot.fiber.regs[kFiberSpSlot] < (uintptr_t)ot.stack.get() + kStackHeadroom, 0))
+    if (ot.stack && __builtin_expect(ot.fiber.regs[kFiberSpSlot] < (uintptr_t)ot.stack.get() + kStackHeadroom, 0))
         sched_fatal("guest thread host stack exhausted on resume");
     if (token.valid) {
         mt.park = token;
@@ -234,8 +233,8 @@ void init_fiber(Thread& t) {
     const uintptr_t top = ((uintptr_t)raw + kFiberStack) & ~(uintptr_t)15;
     t.fiber = Fiber{};
 #if defined(__x86_64__) || defined(__i386__)
-    t.fiber.regs[2] = (uint64_t)(uintptr_t)&t;                        // r12: Thread*
-    t.fiber.regs[6] = (uint64_t)top;                                  // rsp
+    t.fiber.regs[2] = (uint64_t)(uintptr_t)&t;                       // r12: Thread*
+    t.fiber.regs[6] = (uint64_t)top;                                 // rsp
     t.fiber.regs[7] = (uint64_t)(uintptr_t)&fepor_fiber_trampoline;  // rip
 #elif defined(__aarch64__)
     t.fiber.regs[0] = (uint64_t)(uintptr_t)&t;                        // x19: Thread*
@@ -278,13 +277,9 @@ void sched_init(fepor::Context* main_ctx) {
     abi_set_current(main_ctx);
 }
 
-int sched_current() {
-    return state().running;
-}
+int sched_current() { return state().running; }
 
-fepor::Context* sched_current_context() {
-    return abi_current();
-}
+fepor::Context* sched_current_context() { return abi_current(); }
 
 void sched_set_last_save(int me, uint32_t ctx) {
     Thread& t = thr(state(), me);
@@ -305,9 +300,7 @@ bool sched_irq_ctx(int me, uint32_t* ctx) {
     return true;
 }
 
-void sched_enter_irq(int me, const IrqFrame& frame) {
-    thr(state(), me).irq_frames.push_back(frame);
-}
+void sched_enter_irq(int me, const IrqFrame& frame) { thr(state(), me).irq_frames.push_back(frame); }
 
 void sched_leave_irq(int me) {
     Thread& t = thr(state(), me);
@@ -394,16 +387,10 @@ void sched_serve_boot() {
     park_forever();
 }
 
-bool sched_unwinding() {
-    return thr(state(), sched_current()).unwinding;
-}
+bool sched_unwinding() { return thr(state(), sched_current()).unwinding; }
 
-void sched_set_unwinding() {
-    thr(state(), sched_current()).unwinding = true;
-}
+void sched_set_unwinding() { thr(state(), sched_current()).unwinding = true; }
 
-uint64_t sched_switches() {
-    return g_stats.switches;
-}
+uint64_t sched_switches() { return g_stats.switches; }
 
 }  // namespace fepor::rt

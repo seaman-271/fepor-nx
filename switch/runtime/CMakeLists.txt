@@ -18,6 +18,7 @@ set(CORE_SOURCES
   src/trace.cpp
   src/machine.cpp
   src/boot.cpp
+  src/forecast.cpp
   src/abi.cpp
   src/native.cpp
   src/sched.cpp

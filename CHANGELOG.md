@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.1.0
+
+New:
+
+- Hit, damage and crit are shown between the HP bars during a fight, with a red x2 for a unit that
+  attacks twice. It works with battle animations on or off. To hide it, use Battle forecast in the Game
+  tab.
+- Web installer: builds the port in your browser, with nothing to install
+- The settings menu can open with a press of Minus instead of a hold (System tab)
+
+Fixed:
+
+- Sound stuttering after the title screen and while saving or loading
+- With battle animations off, the HP bars now sit toward the sides of the screen like in normal battles
+- The Equip/Trade/Drop box and the name above the trade list weren't lined up with the windows they
+  belong to
+
+Faster:
+
+- Battle scenery outside the picture is no longer drawn
+- Textures decode faster, so there's less of a hitch when a battle starts
+
+For anyone reading the code:
+
+- The renderer was one file of about 3,500 lines. It's now split by job, and the offsets and magic
+  numbers have names.
+- Linking works again with the newest devkitPro (GCC 16.2)
+
+Known problems:
+
+- There's still a short hitch when a battle starts
+- Not played past chapter 2 on a real Switch yet
+- `build.bat` hasn't been tried on a real Windows PC
+
 ## 1.0.0
 
 First release. It's source only: you build the `.nro` from your own USA disc.

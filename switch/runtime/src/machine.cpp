@@ -11,14 +11,10 @@ Stats g_stats;
 GuestPerf g_guest_perf;
 
 namespace {
-uint32_t phys(uint32_t ea) {
-    return ea & 0x3FFFFFFFu;
-}
+uint32_t phys(uint32_t ea) { return ea & 0x3FFFFFFFu; }
 }  // namespace
 
-Machine::Machine() : ram(kRamSize + kRamSlack, 0) {
-    trace_init(trace);
-}
+Machine::Machine() : ram(kRamSize + kRamSlack, 0) { trace_init(trace); }
 
 Machine::~Machine() = default;
 
@@ -52,6 +48,5 @@ Machine& machine_slow() {
     g_machine_fast = &m;
     return m;
 }
-
 
 }  // namespace fepor::rt

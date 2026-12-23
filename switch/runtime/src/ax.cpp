@@ -93,9 +93,7 @@ constexpr uint32_t MIX_AUXB_R_RAMP = 0x008000u;
 constexpr uint32_t MIX_AUXB_S = 0x010000u;
 constexpr uint32_t MIX_AUXB_S_RAMP = 0x020000u;
 
-uint32_t hilo(uint16_t hi, uint16_t lo) {
-    return ((uint32_t)hi << 16) | lo;
-}
+uint32_t hilo(uint16_t hi, uint16_t lo) { return ((uint32_t)hi << 16) | lo; }
 
 int16_t clamp16(int64_t v) {
     if (v < -0x8000) return -0x8000;
@@ -103,9 +101,7 @@ int16_t clamp16(int64_t v) {
     return (int16_t)v;
 }
 
-uint32_t abs_u32(int32_t v) {
-    return v < 0 ? (0u - (uint32_t)v) : (uint32_t)v;
-}
+uint32_t abs_u32(int32_t v) { return v < 0 ? (0u - (uint32_t)v) : (uint32_t)v; }
 
 // ---- DSP accelerator: decodes voice samples from ARAM --------------------------------------
 
@@ -130,14 +126,12 @@ struct Accel {
                 const uint16_t v = mem.aram_at(cur >> 1);
                 return (cur & 1) != 0 ? (uint16_t)(v & 0xF) : (uint16_t)(v >> 4);
             }
-            case 1:
-                return mem.aram_at(cur);
+            case 1: return mem.aram_at(cur);
             case 2: {
                 const uint32_t c = cur * 2u;
                 return (uint16_t)(((uint16_t)mem.aram_at(c) << 8) | mem.aram_at(c + 1u));
             }
-            default:
-                return 0;
+            default: return 0;
         }
     }
 
@@ -324,8 +318,7 @@ uint32_t resample(F&& input, int16_t* out, size_t count, int16_t last[4], uint32
     return pos;
 }
 
-void mix_add(int32_t* out, const int16_t* input, size_t count, uint16_t* pb, size_t vol_at, size_t dpop_at,
-             bool ramp) {
+void mix_add(int32_t* out, const int16_t* input, size_t count, uint16_t* pb, size_t vol_at, size_t dpop_at, bool ramp) {
     uint16_t volume = pb[vol_at];
     const uint16_t delta = ramp ? pb[vol_at + 1] : 0;
     for (size_t i = 0; i < count; i++) {
@@ -442,14 +435,9 @@ bool Ax::handle_mail(uint32_t mail, AxMem& mem, uint32_t* reply) {
                     s.upload_mails = 10;
                     s.state = Impl::MailState::WaitingForCmdListSize;
                     return false;
-                case MAIL_RESET:
-                    reset_requested = true;
-                    return false;
-                case MAIL_CONTINUE:
-                    s.state = Impl::MailState::WaitingForCmdListSize;
-                    return false;
-                default:
-                    return false;
+                case MAIL_RESET: reset_requested = true; return false;
+                case MAIL_CONTINUE: s.state = Impl::MailState::WaitingForCmdListSize; return false;
+                default: return false;
             }
         }
     }
@@ -577,8 +565,8 @@ void Ax::Impl::process_voice(std::array<uint16_t, PB_WORDS>& pb, size_t ms, cons
         const int32_t b0 = (int32_t)(int16_t)pb[96];
         int16_t yn1 = (int16_t)pb[94];
         for (size_t i = 0; i < COUNT; i++) {
-            const int32_t sum = (int32_t)((uint32_t)a0 * (uint32_t)(int32_t)samples[i] +
-                                          (uint32_t)b0 * (uint32_t)(int32_t)yn1);
+            const int32_t sum =
+                (int32_t)((uint32_t)a0 * (uint32_t)(int32_t)samples[i] + (uint32_t)b0 * (uint32_t)(int32_t)yn1);
             const int16_t v = clamp16((int64_t)(sum >> 15));
             yn1 = v;
             samples[i] = v;
@@ -592,10 +580,10 @@ void Ax::Impl::process_voice(std::array<uint16_t, PB_WORDS>& pb, size_t ms, cons
         uint32_t bit, ramp;
     };
     static const Route routes[9] = {
-        {0, 9, 41, MIX_MAIN_L, MIX_MAIN_L_RAMP},   {1, 11, 44, MIX_MAIN_R, MIX_MAIN_R_RAMP},
-        {2, 23, 47, MIX_MAIN_S, MIX_MAIN_S_RAMP},  {3, 13, 42, MIX_AUXA_L, MIX_AUXA_L_RAMP},
-        {4, 15, 45, MIX_AUXA_R, MIX_AUXA_R_RAMP},  {5, 25, 48, MIX_AUXA_S, MIX_AUXA_S_RAMP},
-        {6, 17, 43, MIX_AUXB_L, MIX_AUXB_L_RAMP},  {7, 19, 46, MIX_AUXB_R, MIX_AUXB_R_RAMP},
+        {0, 9, 41, MIX_MAIN_L, MIX_MAIN_L_RAMP},  {1, 11, 44, MIX_MAIN_R, MIX_MAIN_R_RAMP},
+        {2, 23, 47, MIX_MAIN_S, MIX_MAIN_S_RAMP}, {3, 13, 42, MIX_AUXA_L, MIX_AUXA_L_RAMP},
+        {4, 15, 45, MIX_AUXA_R, MIX_AUXA_R_RAMP}, {5, 25, 48, MIX_AUXA_S, MIX_AUXA_S_RAMP},
+        {6, 17, 43, MIX_AUXB_L, MIX_AUXB_L_RAMP}, {7, 19, 46, MIX_AUXB_R, MIX_AUXB_R_RAMP},
         {8, 21, 49, MIX_AUXB_S, MIX_AUXB_S_RAMP},
     };
     for (const Route& r : routes) {
@@ -762,12 +750,8 @@ void Ax::Impl::run_cmdlist(Ax& self, AxMem& mem) {
                 download_and_mix(a, vm, va, vb, mem);
                 break;
             }
-            case 0x02:
-                pb_addr = hilo(arg(), arg());
-                break;
-            case 0x03:
-                process_pb_list(pb_addr, mem);
-                break;
+            case 0x02: pb_addr = hilo(arg(), arg()); break;
+            case 0x03: process_pb_list(pb_addr, mem); break;
             case 0x04:
             case 0x05: {
                 const uint32_t a = hilo(arg(), arg());
@@ -785,9 +769,7 @@ void Ax::Impl::run_cmdlist(Ax& self, AxMem& mem) {
                 set_main_lr(a, mem);
                 break;
             }
-            case 0x08:
-                idx += 10;
-                break;
+            case 0x08: idx += 10; break;
             case 0x09: {
                 const uint32_t b = hilo(arg(), arg());
                 mix_aux(1, 0, b, mem);
@@ -795,8 +777,7 @@ void Ax::Impl::run_cmdlist(Ax& self, AxMem& mem) {
             }
             case 0x0A:
             case 0x0B:
-            case 0x0C:
-                break;
+            case 0x0C: break;
             case 0x0D: {
                 const uint32_t a = hilo(arg(), arg());
                 const size_t size = arg();
@@ -810,8 +791,7 @@ void Ax::Impl::run_cmdlist(Ax& self, AxMem& mem) {
                 output(self, lr, surround, mem);
                 break;
             }
-            case 0x0F:
-                return;
+            case 0x0F: return;
             case 0x10: {
                 const uint32_t a = hilo(arg(), arg());
                 const uint32_t b = hilo(arg(), arg());
@@ -836,9 +816,7 @@ void Ax::Impl::run_cmdlist(Ax& self, AxMem& mem) {
                 send_aux_and_mix(v, mem);
                 break;
             }
-            default:
-                self.unknown_cmds += 1;
-                return;
+            default: self.unknown_cmds += 1; return;
         }
     }
 }

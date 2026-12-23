@@ -86,25 +86,33 @@ void dump_ui(const Event& ev) {
     const int w = st.scissor[2], h = st.scissor[3];
     if (g_ui_logs >= 260 || stages > 8 || ev.verts.size() > 8 || ev.used_tex == 0) return;
     uint64_t sig = 1469598103934665603ull;
-    auto mix = [&](uint64_t v) { sig ^= v; sig *= 1099511628211ull; };
-    mix((uint64_t)ev.prim); mix((uint64_t)ev.verts.size()); mix((uint64_t)stages); mix(ev.used_tex);
+    auto mix = [&](uint64_t v) {
+        sig ^= v;
+        sig *= 1099511628211ull;
+    };
+    mix((uint64_t)ev.prim);
+    mix((uint64_t)ev.verts.size());
+    mix((uint64_t)stages);
+    mix(ev.used_tex);
     mix((uint64_t)(uint32_t)w | ((uint64_t)(uint32_t)h << 32));
     mix((uint64_t)st.blend_mode | ((uint64_t)st.z_mode << 32));
     const GxTextureDesc& t0 = st.textures[0];
-    if (t0.format == 0 && (t0.height == 32 || t0.height == 256 || t0.height == 24 || t0.height == 48 || t0.height == 96 || t0.height == 448)) return;
-    if (t0.format == 3 && (t0.width == 376 || t0.width == 232)) return;  // boot logos
-    if (t0.format == 4 && t0.width == 512 && t0.height == 320) return;  // title logo
+    if (t0.format == 0 && (t0.height == 32 || t0.height == 256 || t0.height == 24 || t0.height == 48 ||
+                           t0.height == 96 || t0.height == 448))
+        return;
+    if (t0.format == 3 && (t0.width == 376 || t0.width == 232)) return;   // boot logos
+    if (t0.format == 4 && t0.width == 512 && t0.height == 320) return;    // title logo
     if (t0.format == 14 && (t0.width == 448 || t0.width == 608)) return;  // title fade / scroll bg
-    if (t0.format == 5 && t0.width == 184 && t0.height == 40) return;  // Press START
-    if (t0.format == 0 && t0.width == 312 && t0.height == 24) return;  // title strip
-    if (t0.format == 14 && t0.width <= 40 && t0.height <= 40) return;  // window border tiles
+    if (t0.format == 5 && t0.width == 184 && t0.height == 40) return;     // Press START
+    if (t0.format == 0 && t0.width == 312 && t0.height == 24) return;     // title strip
+    if (t0.format == 14 && t0.width <= 40 && t0.height <= 40) return;     // window border tiles
     int m0 = -1;
     for (int m = 0; m < 8; m++) {
         if (((ev.used_tex >> m) & 1) == 0) continue;
         if (m0 < 0) m0 = m;
         const GxTextureDesc& td = st.textures[m];
-        mix(td.width | ((uint64_t)td.height << 16) | ((uint64_t)td.format << 32) |
-            ((uint64_t)td.wrap_s << 40) | ((uint64_t)td.wrap_t << 44));
+        mix(td.width | ((uint64_t)td.height << 16) | ((uint64_t)td.format << 32) | ((uint64_t)td.wrap_s << 40) |
+            ((uint64_t)td.wrap_t << 44));
         if (ev.snap[m]) {
             const auto& sn = *ev.snap[m];
             mix(sn.w | ((uint64_t)sn.h << 16));
@@ -115,8 +123,10 @@ void dump_ui(const Event& ev) {
     }
     float bx0 = 1e9f, bx1 = -1e9f, by0 = 1e9f, by1 = -1e9f;
     for (const GxVertex& v : ev.verts) {
-        bx0 = std::min(bx0, v.pos[0]); bx1 = std::max(bx1, v.pos[0]);
-        by0 = std::min(by0, v.pos[1]); by1 = std::max(by1, v.pos[1]);
+        bx0 = std::min(bx0, v.pos[0]);
+        bx1 = std::max(bx1, v.pos[0]);
+        by0 = std::min(by0, v.pos[1]);
+        by1 = std::max(by1, v.pos[1]);
     }
     mix((uint64_t)(int64_t)((bx1 - bx0) * 200.0f) | ((uint64_t)(int64_t)((by1 - by0) * 200.0f) << 32));
     if (t0.width == 112 && t0.height == 8)
@@ -127,14 +137,19 @@ void dump_ui(const Event& ev) {
     }
     static uint64_t seen[1024];
     static int nseen = 0;
-    for (int i = 0; i < nseen; i++) if (seen[i] == sig) return;
+    for (int i = 0; i < nseen; i++)
+        if (seen[i] == sig) return;
     if (nseen < 1024) seen[nseen++] = sig;
     g_ui_logs++;
-    std::fprintf(stderr, "ui draw #%d: prim %d n %zu stages %d used %02x scissor %d,%d %dx%d blend %04x zmode %04x acomp %08x cupd %d aupd %d\n",
-                 g_ui_logs, (int)ev.prim, ev.verts.size(), stages, (unsigned)ev.used_tex,
-                 st.scissor[0], st.scissor[1], w, h, (unsigned)st.blend_mode, (unsigned)st.z_mode,
-                 (unsigned)st.alpha_compare, (int)st.color_update, (int)st.alpha_update);
-    std::fprintf(stderr, "  regs0 %u %u %u %u regs1 %u %u %u %u\n", st.tev_regs[0][0], st.tev_regs[0][1], st.tev_regs[0][2], st.tev_regs[0][3], st.tev_regs[1][0], st.tev_regs[1][1], st.tev_regs[1][2], st.tev_regs[1][3]);
+    std::fprintf(stderr,
+                 "ui draw #%d: prim %d n %zu stages %d used %02x scissor %d,%d %dx%d blend %04x zmode %04x acomp %08x "
+                 "cupd %d aupd %d\n",
+                 g_ui_logs, (int)ev.prim, ev.verts.size(), stages, (unsigned)ev.used_tex, st.scissor[0], st.scissor[1],
+                 w, h, (unsigned)st.blend_mode, (unsigned)st.z_mode, (unsigned)st.alpha_compare, (int)st.color_update,
+                 (int)st.alpha_update);
+    std::fprintf(stderr, "  regs0 %u %u %u %u regs1 %u %u %u %u\n", st.tev_regs[0][0], st.tev_regs[0][1],
+                 st.tev_regs[0][2], st.tev_regs[0][3], st.tev_regs[1][0], st.tev_regs[1][1], st.tev_regs[1][2],
+                 st.tev_regs[1][3]);
     for (int k = 0; k < stages; k++)
         std::fprintf(stderr, "  st%d cen %08x aen %08x tex %u map %u coord %u chan %u kc %u ka %u\n", k,
                      st.tev[k].color_env, st.tev[k].alpha_env, st.tev[k].tex_enable, st.tev[k].texmap,
@@ -149,9 +164,9 @@ void dump_ui(const Event& ev) {
     }
     for (size_t k = 0; k < ev.verts.size() && k < 4; k++) {
         const GxVertex& v = ev.verts[k];
-        std::fprintf(stderr, "  v%zu pos %.2f %.2f %.2f %.2f c0 %.2f %.2f %.2f %.2f uv0 %.5f %.5f/%.3f\n", k,
-                     v.pos[0], v.pos[1], v.pos[2], v.pos[3], v.col[0][0], v.col[0][1], v.col[0][2],
-                     v.col[0][3], v.uv[0][0], v.uv[0][1], v.uv[0][2]);
+        std::fprintf(stderr, "  v%zu pos %.2f %.2f %.2f %.2f c0 %.2f %.2f %.2f %.2f uv0 %.5f %.5f/%.3f\n", k, v.pos[0],
+                     v.pos[1], v.pos[2], v.pos[3], v.col[0][0], v.col[0][1], v.col[0][2], v.col[0][3], v.uv[0][0],
+                     v.uv[0][1], v.uv[0][2]);
     }
     if (m0 < 0) return;
     const auto& sn = ev.snap[m0];
@@ -175,7 +190,6 @@ void dump_ui(const Event& ev) {
     }
 }
 
-
 uint8_t g_fb[448 * 608 * 3];
 int g_fb_present = 0;
 bool g_fb_on = false;
@@ -183,15 +197,23 @@ int g_fb_draws = 0;
 uint32_t g_fb_w = 608, g_fb_h = 448;
 
 void fb_clear(uint8_t r, uint8_t g, uint8_t b) {
-    for (size_t i = 0; i < sizeof g_fb; i += 3) { g_fb[i] = r; g_fb[i + 1] = g; g_fb[i + 2] = b; }
+    for (size_t i = 0; i < sizeof g_fb; i += 3) {
+        g_fb[i] = r;
+        g_fb[i + 1] = g;
+        g_fb[i + 2] = b;
+    }
 }
 
 void fb_flush_ppm() {
     char name[80];
     std::snprintf(name, sizeof name, "/tmp/fepor_fb_%04d.ppm", g_fb_present);
     g_fb_present++;
-    if (g_fb_present % 20 != 0) { g_fb_draws = 0; return; }
-    std::fprintf(stderr, "fb frame %d draws %d px %d,%d,%d\n", g_fb_present, g_fb_draws, g_fb[(224*608+304)*3], g_fb[(224*608+304)*3+1], g_fb[(224*608+304)*3+2]);
+    if (g_fb_present % 20 != 0) {
+        g_fb_draws = 0;
+        return;
+    }
+    std::fprintf(stderr, "fb frame %d draws %d px %d,%d,%d\n", g_fb_present, g_fb_draws, g_fb[(224 * 608 + 304) * 3],
+                 g_fb[(224 * 608 + 304) * 3 + 1], g_fb[(224 * 608 + 304) * 3 + 2]);
     g_fb_draws = 0;
     if (FILE* f = std::fopen(name, "wb")) {
         std::fprintf(f, "P6\n%u %u\n255\n", g_fb_w, g_fb_h);
@@ -238,37 +260,58 @@ void dlg_draw(const Event& ev) {
         if (!(v.pos[3] > 0)) return;
         const float x = st.viewport[0] + (0.5f + 0.5f * v.pos[0] / v.pos[3]) * st.viewport[2];
         const float y = st.viewport[1] + (0.5f - 0.5f * v.pos[1] / v.pos[3]) * st.viewport[3];
-        l = std::min(l, x); r = std::max(r, x); t = std::min(t, y); b = std::max(b, y);
+        l = std::min(l, x);
+        r = std::max(r, x);
+        t = std::min(t, y);
+        b = std::max(b, y);
     }
     int m = -1;
-    for (int k = 0; k < 8; k++) if ((ev.used_tex >> k) & 1) { m = k; break; }
+    for (int k = 0; k < 8; k++)
+        if ((ev.used_tex >> k) & 1) {
+            m = k;
+            break;
+        }
     const GxTextureDesc* td = m >= 0 ? &st.textures[m] : nullptr;
-    std::fprintf(stderr, "dlg p%d prim %d n %zu stg %u box %.4f %.4f %.4f %.4f tex %d fmt %d %ux%u uv %.3f,%.3f-%.3f,%.3f col %.2f %.2f %.2f %.2f sc %d %d %d %d vp %.1f %.1f %.1f %.1f\n",
-        g_fb_present, (int)ev.prim, ev.verts.size(), st.num_tev_stages, l, r, t, b, m,
-        td ? (int)td->format : -1, td ? td->width : 0, td ? td->height : 0,
-        ev.verts[0].uv[0][0], ev.verts[0].uv[0][1], ev.verts[ev.verts.size() > 2 ? 2 : 0].uv[0][0], ev.verts[ev.verts.size() > 2 ? 2 : 0].uv[0][1],
-        ev.verts[0].col[0][0], ev.verts[0].col[0][1], ev.verts[0].col[0][2], ev.verts[0].col[0][3],
-        st.scissor[0], st.scissor[1], st.scissor[2], st.scissor[3], st.viewport[0], st.viewport[1], st.viewport[2], st.viewport[3]);
+    std::fprintf(stderr,
+                 "dlg p%d prim %d n %zu stg %u box %.4f %.4f %.4f %.4f tex %d fmt %d %ux%u uv %.3f,%.3f-%.3f,%.3f col "
+                 "%.2f %.2f %.2f %.2f sc %d %d %d %d vp %.1f %.1f %.1f %.1f\n",
+                 g_fb_present, (int)ev.prim, ev.verts.size(), st.num_tev_stages, l, r, t, b, m,
+                 td ? (int)td->format : -1, td ? td->width : 0, td ? td->height : 0, ev.verts[0].uv[0][0],
+                 ev.verts[0].uv[0][1], ev.verts[ev.verts.size() > 2 ? 2 : 0].uv[0][0],
+                 ev.verts[ev.verts.size() > 2 ? 2 : 0].uv[0][1], ev.verts[0].col[0][0], ev.verts[0].col[0][1],
+                 ev.verts[0].col[0][2], ev.verts[0].col[0][3], st.scissor[0], st.scissor[1], st.scissor[2],
+                 st.scissor[3], st.viewport[0], st.viewport[1], st.viewport[2], st.viewport[3]);
     if (std::getenv("FEPOR_DLG_STATE")) {
         uint32_t sum = 0, n = 0;
-        if (m >= 0 && ev.snap[m]) for (size_t i = 0; i < ev.snap[m]->rgba.size(); i += 4) { sum += ev.snap[m]->rgba[i]; n++; }
-        std::fprintf(stderr, "    blend %06x alpha %06x z %06x const %06x tex addr %08x efb %d mean %.1f konst %d %d %d %d\n", st.blend_mode,
-                     st.alpha_compare, st.z_mode, st.constant_alpha, td ? td->addr : 0, m >= 0 ? (int)ev.efb_tex[m] : -1,
-                     n ? sum / (double)n : -1.0, (int)st.konst[0][0], (int)st.konst[0][1], (int)st.konst[0][2], (int)st.konst[0][3]);
+        if (m >= 0 && ev.snap[m])
+            for (size_t i = 0; i < ev.snap[m]->rgba.size(); i += 4) {
+                sum += ev.snap[m]->rgba[i];
+                n++;
+            }
+        std::fprintf(stderr,
+                     "    blend %06x alpha %06x z %06x const %06x tex addr %08x efb %d mean %.1f konst %d %d %d %d\n",
+                     st.blend_mode, st.alpha_compare, st.z_mode, st.constant_alpha, td ? td->addr : 0,
+                     m >= 0 ? (int)ev.efb_tex[m] : -1, n ? sum / (double)n : -1.0, (int)st.konst[0][0],
+                     (int)st.konst[0][1], (int)st.konst[0][2], (int)st.konst[0][3]);
         const auto& s0 = st.tev[0];
         std::fprintf(stderr, "    stage0 color %06x alpha %06x\n", s0.color_env, s0.alpha_env);
     }
     if (td && m >= 0 && ev.snap[m] && !ev.snap[m]->tiled_i8 && td->format >= 8 && td->format <= 10) {
         static std::set<uint64_t> seen;
         const auto& sn = *ev.snap[m];
-        if (sn.w && sn.h && sn.rgba.size() >= (size_t)sn.w * sn.h * 4 && seen.insert(sn.uid).second && seen.size() < 400) {
+        if (sn.w && sn.h && sn.rgba.size() >= (size_t)sn.w * sn.h * 4 && seen.insert(sn.uid).second &&
+            seen.size() < 400) {
             char name[96];
             std::snprintf(name, sizeof name, "/tmp/fepor_tex_%ux%u_%03zu.ppm", sn.w, sn.h, seen.size());
             if (FILE* f = std::fopen(name, "wb")) {
                 std::fprintf(f, "P6\n%u %u\n255\n", sn.w * 2, sn.h);
                 for (uint32_t y = 0; y < sn.h; y++) {
                     for (uint32_t x = 0; x < sn.w; x++) std::fwrite(&sn.rgba[(y * sn.w + x) * 4], 1, 3, f);
-                    for (uint32_t x = 0; x < sn.w; x++) { const uint8_t a = sn.rgba[(y * sn.w + x) * 4 + 3]; const uint8_t px[3] = {a, a, a}; std::fwrite(px, 1, 3, f); }
+                    for (uint32_t x = 0; x < sn.w; x++) {
+                        const uint8_t a = sn.rgba[(y * sn.w + x) * 4 + 3];
+                        const uint8_t px[3] = {a, a, a};
+                        std::fwrite(px, 1, 3, f);
+                    }
                 }
                 std::fclose(f);
                 std::fprintf(stderr, "dlg tex %s uid %llu\n", name, (unsigned long long)sn.uid);
@@ -282,27 +325,42 @@ void fb_draw(const Event& ev) {
     if (ev.verts.size() < 3) return;
     const GxRenderState& st = *ev.state;
     int m = -1;
-    for (int k = 0; k < 16 && k < (int)st.num_tev_stages; k++) if (st.tev[k].tex_enable) { m = st.tev[k].texmap & 7; break; }
+    for (int k = 0; k < 16 && k < (int)st.num_tev_stages; k++)
+        if (st.tev[k].tex_enable) {
+            m = st.tev[k].texmap & 7;
+            break;
+        }
     TexSnap white;
     const TexSnap* snp = (m >= 0 && ev.snap[m] && ev.snap[m]->w) ? ev.snap[m].get() : nullptr;
-    if (!snp) { white.w = white.h = 1; white.rgba = {255,255,255,255}; snp = &white; }
+    if (!snp) {
+        white.w = white.h = 1;
+        white.rgba = {255, 255, 255, 255};
+        snp = &white;
+    }
     const TexSnap& sn = *snp;
     float minx = 1e9f, maxx = -1e9f, miny = 1e9f, maxy = -1e9f;
     float uvl = 1e9f, uvr = -1e9f, uvt = 1e9f, uvb = -1e9f;
     for (const GxVertex& v : ev.verts) {
-        minx = std::min(minx, v.pos[0]); maxx = std::max(maxx, v.pos[0]);
-        miny = std::min(miny, v.pos[1]); maxy = std::max(maxy, v.pos[1]);
+        minx = std::min(minx, v.pos[0]);
+        maxx = std::max(maxx, v.pos[0]);
+        miny = std::min(miny, v.pos[1]);
+        maxy = std::max(maxy, v.pos[1]);
     }
     for (const GxVertex& v : ev.verts) {
-        if (v.pos[0] <= (minx + maxx) * 0.5f) uvl = std::min(uvl, v.uv[0][0]); else uvr = std::max(uvr, v.uv[0][0]);
-        if (v.pos[1] >= (miny + maxy) * 0.5f) uvt = std::min(uvt, v.uv[0][1]); else uvb = std::max(uvb, v.uv[0][1]);
+        if (v.pos[0] <= (minx + maxx) * 0.5f) uvl = std::min(uvl, v.uv[0][0]);
+        else uvr = std::max(uvr, v.uv[0][0]);
+        if (v.pos[1] >= (miny + maxy) * 0.5f) uvt = std::min(uvt, v.uv[0][1]);
+        else uvb = std::max(uvb, v.uv[0][1]);
     }
     if (uvl > 1e8f || uvr < -1e8f || uvt > 1e8f || uvb < -1e8f) return;
     const GxVertex& c0 = ev.verts[0];
     float vr = c0.col[0][0], vg = c0.col[0][1], vb = c0.col[0][2], va = c0.col[0][3];
     int x0 = (int)((minx * 0.5f + 0.5f) * g_fb_w), x1 = (int)((maxx * 0.5f + 0.5f) * g_fb_w) + 1;
     int y0 = (int)((0.5f - maxy * 0.5f) * g_fb_h), y1 = (int)((0.5f - miny * 0.5f) * g_fb_h) + 1;
-    x0 = std::max(x0, 0); y0 = std::max(y0, 0); x1 = std::min(x1, (int)g_fb_w); y1 = std::min(y1, (int)g_fb_h);
+    x0 = std::max(x0, 0);
+    y0 = std::max(y0, 0);
+    x1 = std::min(x1, (int)g_fb_w);
+    y1 = std::min(y1, (int)g_fb_h);
     if (x1 <= x0 || y1 <= y0) return;
     const uint32_t bm = st.blend_mode;
     const bool blend = (bm & 1) != 0;
@@ -327,9 +385,17 @@ void fb_draw(const Event& ev) {
             if (blend) {
                 float f1 = fb_factor(sf, sr, sg, sb, sa, dr, dg, db, 1.0f);
                 float f2 = fb_factor(df, sr, sg, sb, sa, dr, dg, db, 1.0f);
-                orr = sr * f1 + dr * f2; og = sg * f1 + dg * f2; ob = sb * f1 + db * f2;
-            } else { orr = sr; og = sg; ob = sb; }
-            if (!color_upd && blend && sf == 0) { continue; }
+                orr = sr * f1 + dr * f2;
+                og = sg * f1 + dg * f2;
+                ob = sb * f1 + db * f2;
+            } else {
+                orr = sr;
+                og = sg;
+                ob = sb;
+            }
+            if (!color_upd && blend && sf == 0) {
+                continue;
+            }
             d[0] = (uint8_t)std::min(255.0f, std::max(0.0f, orr * 255.0f));
             d[1] = (uint8_t)std::min(255.0f, std::max(0.0f, og * 255.0f));
             d[2] = (uint8_t)std::min(255.0f, std::max(0.0f, ob * 255.0f));
@@ -362,7 +428,8 @@ struct Counts {
 };
 
 void bad(Counts& c, const char* what, uint64_t a = 0, uint64_t b = 0) {
-    if (c.bad < 10) std::fprintf(stderr, "queue: BAD %s (%llu, %llu)\n", what, (unsigned long long)a, (unsigned long long)b);
+    if (c.bad < 10)
+        std::fprintf(stderr, "queue: BAD %s (%llu, %llu)\n", what, (unsigned long long)a, (unsigned long long)b);
     c.bad++;
 }
 
@@ -383,11 +450,17 @@ void prof_handler(int, siginfo_t*, void* uc) {
     uintptr_t fp = (uintptr_t)g[REG_RBP];
     const uintptr_t sp = (uintptr_t)g[REG_RSP];
     for (uint32_t d = 1; d < kProfDepth; d++) {
-        if (fp < sp || fp > sp + (1u << 20) || (fp & 7)) { out[d] = 0; continue; }
+        if (fp < sp || fp > sp + (1u << 20) || (fp & 7)) {
+            out[d] = 0;
+            continue;
+        }
         const uintptr_t* frame = (const uintptr_t*)fp;
         out[d] = frame[1];
         const uintptr_t next = frame[0];
-        if (next <= fp) { for (uint32_t e = d + 1; e < kProfDepth; e++) out[e] = 0; break; }
+        if (next <= fp) {
+            for (uint32_t e = d + 1; e < kProfDepth; e++) out[e] = 0;
+            break;
+        }
         fp = next;
     }
 #endif
@@ -471,7 +544,8 @@ int main(int argc, char** argv) {
                         char path[64], comm[32] = {};
                         std::snprintf(path, sizeof path, "/proc/self/task/%d/comm", t);
                         if (FILE* fc = std::fopen(path, "r")) {
-                            if (std::fgets(comm, sizeof comm, fc) && std::strncmp(comm, want, std::strlen(want)) == 0) tid = t;
+                            if (std::fgets(comm, sizeof comm, fc) && std::strncmp(comm, want, std::strlen(want)) == 0)
+                                tid = t;
                             std::fclose(fc);
                         }
                     }
@@ -503,14 +577,14 @@ int main(int argc, char** argv) {
     const bool tev_hist_on = std::getenv("FEPOR_TEV_HIST") != nullptr;
     std::unordered_map<uint64_t, TevEntry> tev_hist;
     uint64_t tev_multi = 0;
-    // V13: EFB pixel format / write mask / dst-alpha histogram (FEPOR_PE_HIST).
+    // EFB pixel format / write mask / dst-alpha histogram (FEPOR_PE_HIST).
     const bool pe_hist_on = std::getenv("FEPOR_PE_HIST") != nullptr;
     std::map<std::string, uint64_t> pe_hist;
-    // V19: TEV specialisation keys of the draws the renderer sends to a generic
+    // TEV specialisation keys of the draws the renderer sends to a generic
     // shader (FEPOR_SPEC_OUT=file; merged with the file's existing lines).
     const char* spec_out = std::getenv("FEPOR_SPEC_OUT");
     std::map<std::string, uint64_t> spec_keys;
-    // V22: texture footprint of battle-like frames (many draws, no multi-stage):
+    // Texture footprint of battle-like frames (many draws, no multi-stage):
     // screen pixels per (format, game mips, minification) (FEPOR_TEX_HIST).
     const bool tex_hist_on = std::getenv("FEPOR_TEX_HIST") != nullptr;
     std::map<std::string, double> tex_frame, tex_battle;
@@ -530,22 +604,28 @@ int main(int argc, char** argv) {
                 c.events++;
                 if (g_fb_on) {
                     if (ev.kind == EventKind::Clear && ev.clear_color) fb_clear(ev.rgba[0], ev.rgba[1], ev.rgba[2]);
-                    else if (ev.kind == EventKind::Draw) { dlg_draw(ev); fb_draw(ev); }
-                    else if (ev.kind == EventKind::Present) fb_flush_ppm();
+                    else if (ev.kind == EventKind::Draw) {
+                        dlg_draw(ev);
+                        fb_draw(ev);
+                    } else if (ev.kind == EventKind::Present) fb_flush_ppm();
                 } else if (g_dlg_lo >= 0) {  // the draw list alone, at full speed
-                    if (ev.kind == EventKind::Draw) { clip_draw(ev); dlg_draw(ev); }
-                    else if (ev.kind == EventKind::Present) g_fb_present++;
+                    if (ev.kind == EventKind::Draw) {
+                        clip_draw(ev);
+                        dlg_draw(ev);
+                    } else if (ev.kind == EventKind::Present) g_fb_present++;
                 }
                 if (tex_hist_on && ev.kind == EventKind::Present) {
                     {
                         static std::map<std::string, uint64_t> fr;
                         static uint64_t nfr = 0;
                         char kk[64];
-                        std::snprintf(kk, sizeof kk, "draws %5llu multi %3llu", (unsigned long long)(tex_frame_draws / 500 * 500),
+                        std::snprintf(kk, sizeof kk, "draws %5llu multi %3llu",
+                                      (unsigned long long)(tex_frame_draws / 500 * 500),
                                       (unsigned long long)(tex_frame_multi > 20 ? 21 : tex_frame_multi));
                         fr[kk]++;
                         if (++nfr % 5000 == 0)
-                            for (const auto& [k, n] : fr) std::fprintf(stderr, "tex-frames: %8llu %s\n", (unsigned long long)n, k.c_str());
+                            for (const auto& [k, n] : fr)
+                                std::fprintf(stderr, "tex-frames: %8llu %s\n", (unsigned long long)n, k.c_str());
                     }
                     if (tex_frame_draws > 800 && tex_frame_multi == 0) {
                         tex_battle_frames++;
@@ -603,17 +683,27 @@ int main(int argc, char** argv) {
                         const fepor::rt::GxTextureDesc& td = st.textures[m];
                         const bool tex = stages >= 1 && t0.tex_enable && ((ev.used_tex >> m) & 1) && td.width;
                         auto tri = [&](const GxVertex& a, const GxVertex& b, const GxVertex& cc) {
-                            auto sx = [&](const GxVertex& v) { return st.viewport[0] + (v.pos[0] / v.pos[3] * 0.5f + 0.5f) * st.viewport[2]; };
-                            auto sy = [&](const GxVertex& v) { return st.viewport[1] + (0.5f - 0.5f * v.pos[1] / v.pos[3]) * st.viewport[3]; };
+                            auto sx = [&](const GxVertex& v) {
+                                return st.viewport[0] + (v.pos[0] / v.pos[3] * 0.5f + 0.5f) * st.viewport[2];
+                            };
+                            auto sy = [&](const GxVertex& v) {
+                                return st.viewport[1] + (0.5f - 0.5f * v.pos[1] / v.pos[3]) * st.viewport[3];
+                            };
                             if (a.pos[3] <= 0 || b.pos[3] <= 0 || cc.pos[3] <= 0) return;
-                            const double area = 0.5 * std::fabs((sx(b) - sx(a)) * (sy(cc) - sy(a)) - (sx(cc) - sx(a)) * (sy(b) - sy(a)));
+                            const double area = 0.5 * std::fabs((sx(b) - sx(a)) * (sy(cc) - sy(a)) -
+                                                                (sx(cc) - sx(a)) * (sy(b) - sy(a)));
                             if (!(area > 0) || area > 1e6) return;
                             std::string k;
                             double ratio = 0;
                             if (tex) {
-                                auto u = [&](const GxVertex& v) { return v.uv[tc][0] / v.uv[tc][2] * td.uv_s * td.width; };
-                                auto w = [&](const GxVertex& v) { return v.uv[tc][1] / v.uv[tc][2] * td.uv_t * td.height; };
-                                const double ta = 0.5 * std::fabs((u(b) - u(a)) * (w(cc) - w(a)) - (u(cc) - u(a)) * (w(b) - w(a)));
+                                auto u = [&](const GxVertex& v) {
+                                    return v.uv[tc][0] / v.uv[tc][2] * td.uv_s * td.width;
+                                };
+                                auto w = [&](const GxVertex& v) {
+                                    return v.uv[tc][1] / v.uv[tc][2] * td.uv_t * td.height;
+                                };
+                                const double ta =
+                                    0.5 * std::fabs((u(b) - u(a)) * (w(cc) - w(a)) - (u(cc) - u(a)) * (w(b) - w(a)));
                                 ratio = ta / area;  // texels per guest pixel (area)
                             }
                             // guest pixels -> 720p EFB pixels: x2.04 area
@@ -629,10 +719,17 @@ int main(int argc, char** argv) {
                         const auto& v = ev.verts;
                         const size_t n = v.size();
                         using fepor::rt::GxPrim;
-                        if (ev.prim == GxPrim::Triangles) for (size_t i = 0; i + 2 < n; i += 3) tri(v[i], v[i + 1], v[i + 2]);
-                        else if (ev.prim == GxPrim::TriangleStrip) for (size_t i = 0; i + 2 < n; i++) tri(v[i], v[i + 1], v[i + 2]);
-                        else if (ev.prim == GxPrim::TriangleFan) for (size_t i = 1; i + 1 < n; i++) tri(v[0], v[i], v[i + 1]);
-                        else if (ev.prim == GxPrim::Quads) for (size_t i = 0; i + 3 < n; i += 4) { tri(v[i], v[i + 1], v[i + 2]); tri(v[i], v[i + 2], v[i + 3]); }
+                        if (ev.prim == GxPrim::Triangles)
+                            for (size_t i = 0; i + 2 < n; i += 3) tri(v[i], v[i + 1], v[i + 2]);
+                        else if (ev.prim == GxPrim::TriangleStrip)
+                            for (size_t i = 0; i + 2 < n; i++) tri(v[i], v[i + 1], v[i + 2]);
+                        else if (ev.prim == GxPrim::TriangleFan)
+                            for (size_t i = 1; i + 1 < n; i++) tri(v[0], v[i], v[i + 1]);
+                        else if (ev.prim == GxPrim::Quads)
+                            for (size_t i = 0; i + 3 < n; i += 4) {
+                                tri(v[i], v[i + 1], v[i + 2]);
+                                tri(v[i], v[i + 2], v[i + 3]);
+                            }
                     }
                     if (stages > c.max_stages) c.max_stages = stages;
                     if (tev_hist_on && stages >= 2) {
@@ -684,8 +781,7 @@ int main(int argc, char** argv) {
                         const auto& s = ev.snap[k];
                         if (!s || s->w == 0 || s->h == 0 || s->rgba.size() != (size_t)s->w * s->h * 4)
                             bad(c, "bad texture snapshot", (uint64_t)k);
-                        else
-                            c.snap_bytes += s->rgba.size();
+                        else c.snap_bytes += s->rgba.size();
                     }
                     if (ev.verts.empty() && !ev.map) bad(c, "empty draw");
                 } else if (ev.kind == EventKind::Copy) {
@@ -731,7 +827,8 @@ int main(int argc, char** argv) {
                 fp_misses += fepor::rt::frame_queue_copy_fp_misses_and_reset();
                 std::fprintf(stderr, "queue: t=%llus frames=%llu gx draws=%llu copies=%llu copy fp miss=%llu\n",
                              (unsigned long long)(ms / 1000), (unsigned long long)g_stats.game_frames,
-                             (unsigned long long)gx0.draws, (unsigned long long)gx0.copies, (unsigned long long)fp_misses);
+                             (unsigned long long)gx0.draws, (unsigned long long)gx0.copies,
+                             (unsigned long long)fp_misses);
                 static const char* peek = std::getenv("FEPOR_PEEK");  // hex address:length, printed every 2 s
                 unsigned at = 0, len = 0;
                 if (peek && std::sscanf(peek, "%x:%u", &at, &len) == 2) {
@@ -755,7 +852,9 @@ int main(int argc, char** argv) {
                          100.0 * v[i].second / tex_battle_px, v[i].first.c_str());
         std::map<std::string, double> agg;
         for (const auto& [k, a] : tex_battle) {
-            char f[8]; unsigned fm, mp; char band[16];
+            char f[8];
+            unsigned fm, mp;
+            char band[16];
             unsigned w, h;
             if (std::sscanf(k.c_str(), "fmt %u mips %u %ux%u %15s", &fm, &mp, &w, &h, band) == 5) {
                 std::snprintf(f, sizeof f, "%u", fm);
@@ -765,7 +864,8 @@ int main(int argc, char** argv) {
         std::vector<std::pair<std::string, double>> g(agg.begin(), agg.end());
         std::sort(g.begin(), g.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
         for (const auto& [k, a] : g)
-            std::fprintf(stderr, "tex-agg: %9.0f px/frame %5.1f%%  %s\n", a / tex_battle_frames, 100.0 * a / tex_battle_px, k.c_str());
+            std::fprintf(stderr, "tex-agg: %9.0f px/frame %5.1f%%  %s\n", a / tex_battle_frames,
+                         100.0 * a / tex_battle_px, k.c_str());
     }
     if (spec_out) {
         if (FILE* in = std::fopen(spec_out, "r")) {
@@ -787,7 +887,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "queue: %zu specialisation keys written to %s\n", v.size(), spec_out);
     }
     if (pe_hist_on)
-        for (const auto& [k, n] : pe_hist) std::fprintf(stderr, "pe-hist: %8llu %s\n", (unsigned long long)n, k.c_str());
+        for (const auto& [k, n] : pe_hist)
+            std::fprintf(stderr, "pe-hist: %8llu %s\n", (unsigned long long)n, k.c_str());
     if (tev_hist_on) {
         std::vector<std::pair<uint64_t, TevEntry>> v(tev_hist.begin(), tev_hist.end());
         std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.count > b.second.count; });
@@ -795,15 +896,16 @@ int main(int argc, char** argv) {
                      (unsigned long long)tev_multi, v.size());
         for (size_t k = 0; k < v.size() && k < 12; k++) {
             const TevSig& g = v[k].second.sig;
-            std::fprintf(stderr, "queue: TEV #%zu count=%llu stages=%u ac=%08x swaps=%u%u%u%u/%u%u%u%u/%u%u%u%u/%u%u%u%u\n", k,
+            std::fprintf(stderr,
+                         "queue: TEV #%zu count=%llu stages=%u ac=%08x swaps=%u%u%u%u/%u%u%u%u/%u%u%u%u/%u%u%u%u\n", k,
                          (unsigned long long)v[k].second.count, (unsigned)g.stages, (unsigned)g.alpha_compare,
                          g.swaps[0][0], g.swaps[0][1], g.swaps[0][2], g.swaps[0][3], g.swaps[1][0], g.swaps[1][1],
                          g.swaps[1][2], g.swaps[1][3], g.swaps[2][0], g.swaps[2][1], g.swaps[2][2], g.swaps[2][3],
                          g.swaps[3][0], g.swaps[3][1], g.swaps[3][2], g.swaps[3][3]);
             for (uint32_t n = 0; n < g.stages && n < 8; n++) {
                 const TevSig::St& t = g.s[n];
-                std::fprintf(stderr, "queue:   st%u ce=%08x ae=%08x tex=%u map=%u tc=%u chan=%u kc=%u ka=%u fmt=%u\n", n,
-                             (unsigned)t.ce, (unsigned)t.ae, (unsigned)t.tex_enable, (unsigned)t.texmap,
+                std::fprintf(stderr, "queue:   st%u ce=%08x ae=%08x tex=%u map=%u tc=%u chan=%u kc=%u ka=%u fmt=%u\n",
+                             n, (unsigned)t.ce, (unsigned)t.ae, (unsigned)t.tex_enable, (unsigned)t.texmap,
                              (unsigned)t.texcoord, (unsigned)t.chan, (unsigned)t.kc, (unsigned)t.ka, (unsigned)t.fmt);
             }
         }
@@ -815,11 +917,11 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "queue: audio: pushes=%llu samples=%llu rate=%u peak=%llu\n",
                  (unsigned long long)audio.pushes.load(), (unsigned long long)audio.samples.load(),
                  (unsigned)audio.rate.load(), (unsigned long long)audio.peak.load());
-    std::fprintf(stderr,
-                 "queue: %ds: events=%llu draws=%llu (%llu verts) copies=%llu clears=%llu presents=%llu finishes=%llu\n",
-                 seconds, (unsigned long long)c.events, (unsigned long long)c.draws, (unsigned long long)c.verts,
-                 (unsigned long long)c.copies, (unsigned long long)c.clears, (unsigned long long)c.presents,
-                 (unsigned long long)c.finishes);
+    std::fprintf(
+        stderr, "queue: %ds: events=%llu draws=%llu (%llu verts) copies=%llu clears=%llu presents=%llu finishes=%llu\n",
+        seconds, (unsigned long long)c.events, (unsigned long long)c.draws, (unsigned long long)c.verts,
+        (unsigned long long)c.copies, (unsigned long long)c.clears, (unsigned long long)c.presents,
+        (unsigned long long)c.finishes);
     std::fprintf(stderr,
                  "queue: snapshots=%llu (%llu MB) efb_refs=%llu max_stages=%d max_nuv=%d; g_stats frames=%llu gx "
                  "draws=%llu copies=%llu\n",
@@ -830,8 +932,7 @@ int main(int argc, char** argv) {
                  (unsigned long long)c.same_state, (unsigned long long)(g_guest_perf.gx_feed_ns.load() / 1000000ull));
     bool ok = c.bad == 0 && c.draws > 0 && c.presents > 0 && c.presents == frames &&
               // Batching joins several game draws into one event.
-              (gpuMapEnabled.load() ? c.draws <= gx.draws : c.draws == gx.draws) &&
-              c.copies + c.presents == gx.copies;
+              (gpuMapEnabled.load() ? c.draws <= gx.draws : c.draws == gx.draws) && c.copies + c.presents == gx.copies;
     if (c.bad) std::fprintf(stderr, "queue: %llu BAD events\n", (unsigned long long)c.bad);
     std::fprintf(stderr, "queue: %s\n", ok ? "ok" : "FAIL");
     // _Exit skips atexit handlers, so a PGO training build must flush the

@@ -1,7 +1,7 @@
 #version 460
 // Specialised two-stage TEV shader: colour = tex0.rgb * ras.rgb * tex1.rgb,
 // alpha = tex0.a * ras.a, alpha test aq >= aref.x. Selected only for the exact
-// TEV state checked in is_tev2() in render_dk.cpp.
+// TEV state checked in is_tev2() in tev_spec.h.
 layout(location = 0) in vec4 v_col0;
 layout(location = 2) in vec3 v_uv0;
 layout(location = 3) in vec3 v_uv1;

@@ -202,8 +202,8 @@ Result attach(const char*& fail_name, uint64_t& fail_detail, unsigned& fail_stag
     g_fail_stage = 0;
     g_fail_result = 0;
     g_published = false;
-    fepor::rt::log_printf("saltynx: attached (NX-FPS block at offset %u, %u bytes)\n",
-                          (unsigned)(g_block - page), (unsigned)sizeof(FpsBlock));
+    fepor::rt::log_printf("saltynx: attached (NX-FPS block at offset %u, %u bytes)\n", (unsigned)(g_block - page),
+                          (unsigned)sizeof(FpsBlock));
     return 0;
 }
 
@@ -235,8 +235,7 @@ void publish_step() {
         auto* page = static_cast<volatile uint8_t*>(g_mem.map_addr);
         g_block = find_block(page);
         if (g_block) {
-            fepor::rt::log_printf("saltynx: recovered block at offset %u\n",
-                                  unsigned(g_block - page));
+            fepor::rt::log_printf("saltynx: recovered block at offset %u\n", unsigned(g_block - page));
         } else {
             if (now < g_next_retry) return;
             close_mapping();

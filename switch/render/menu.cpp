@@ -100,9 +100,7 @@ MenuState& menu_state() {
     return s;
 }
 
-const char* resolution_label(int index) {
-    return index == 2 ? "1080P" : index == 1 ? "720P" : "480P";
-}
+const char* resolution_label(int index) { return index == 2 ? "1080P" : index == 1 ? "720P" : "480P"; }
 
 namespace {
 enum class Kind { Check, Combo, Reset, Exit };
@@ -111,31 +109,97 @@ struct Item {
     int tab;
     const char* label;
     const char* help;
-    const char* key;      // settings.ini
+    const char* key;  // settings.ini
     int count, def;
-    std::atomic<int> MenuState::*value;
+    std::atomic<int> MenuState::* value;
     const char* names[3];
 };
 constexpr const char* kTabs[] = {"Display", "Game", "System"};
 constexpr int kTabCount = int(std::size(kTabs));
 // Rows of one tab follow each other.
 constexpr Item kItems[] = {
-    {Kind::Combo, 0, "Text filter", "How letters and numbers are scaled.", "text", 3, 0, &MenuState::text,
+    {Kind::Combo,
+     0,
+     "Text filter",
+     "How letters and numbers are scaled.",
+     "text",
+     3,
+     0,
+     &MenuState::text,
      {"Area", "Nearest", "Bilinear"}},
-    {Kind::Combo, 0, "Portrait and icon filter", "How portraits, icons and frames are scaled.", "ui", 3, 0,
-     &MenuState::ui, {"Area", "Nearest", "Bilinear"}},
-    {Kind::Combo, 0, "Movies", "4:3, stretched to 16:9, or zoomed (cuts top and bottom).", "movie", 3, 0,
-     &MenuState::movie, {"Original", "Stretched", "Zoom"}},
-    {Kind::Check, 0, "Deinterlace movies", "Removes the lines around moving things in movies.", "film", 2, 1,
-     &MenuState::film, {}},
-    {Kind::Check, 0, "Docked settings in handheld", "Draws at 1080p in handheld. No effect in the dock.",
-     "docked", 2, 0, &MenuState::docked, {}},
-    {Kind::Check, 0, "Show FPS", "Frame counter in the top left corner.", "counter", 2, 0, &MenuState::counter,
+    {Kind::Combo,
+     0,
+     "Portrait and icon filter",
+     "How portraits, icons and frames are scaled.",
+     "ui",
+     3,
+     0,
+     &MenuState::ui,
+     {"Area", "Nearest", "Bilinear"}},
+    {Kind::Combo,
+     0,
+     "Movies",
+     "4:3, stretched to 16:9, or zoomed (cuts top and bottom).",
+     "movie",
+     3,
+     0,
+     &MenuState::movie,
+     {"Original", "Stretched", "Zoom"}},
+    {Kind::Check,
+     0,
+     "Deinterlace movies",
+     "Removes the lines around moving things in movies.",
+     "film",
+     2,
+     1,
+     &MenuState::film,
      {}},
-    {Kind::Check, 1, "Skip intro logos", "From the next start or soft reset (L + R + Plus).", "skiplogos", 2, 0,
-     &MenuState::skiplogos, {}},
-    {Kind::Combo, 1, "Custom textures", "Load replacements, or dump originals (this session only).", "custom", 3,
-     0, &MenuState::custom, {"Off", "Load", "Dump"}},
+    {Kind::Check,
+     0,
+     "Docked settings in handheld",
+     "Draws at 1080p in handheld. No effect in the dock.",
+     "docked",
+     2,
+     0,
+     &MenuState::docked,
+     {}},
+    {Kind::Check, 0, "Show FPS", "Frame counter in the top left corner.", "counter", 2, 0, &MenuState::counter, {}},
+    {Kind::Check,
+     1,
+     "Battle forecast",
+     "Shows hit, damage and crit between the HP bars.",
+     "forecast",
+     2,
+     1,
+     &MenuState::forecast,
+     {}},
+    {Kind::Check,
+     1,
+     "Skip intro logos",
+     "From the next start or soft reset (L + R + Plus).",
+     "skiplogos",
+     2,
+     0,
+     &MenuState::skiplogos,
+     {}},
+    {Kind::Combo,
+     1,
+     "Custom textures",
+     "Load replacements, or dump originals (this session only).",
+     "custom",
+     3,
+     0,
+     &MenuState::custom,
+     {"Off", "Load", "Dump"}},
+    {Kind::Combo,
+     2,
+     "Open this menu with Minus",
+     "Press: opens at once. Hold: after half a second.",
+     "menuhold",
+     2,
+     1,
+     &MenuState::menuhold,
+     {"Press", "Hold"}},
     {Kind::Reset, 2, "Restore defaults", "Sets every option in all tabs back.", nullptr, 0, 0, nullptr, {}},
     {Kind::Exit, 2, "Exit game", "To the HOME Menu. Unsaved progress is lost.", nullptr, 0, 0, nullptr, {}},
 };
@@ -160,102 +224,119 @@ constexpr int kMaxRows = [] {
 std::atomic<int>& value(const Item& it) { return menu_state().*it.value; }
 }  // namespace
 
-void menu_load(){
-    FILE* f=std::fopen(kSettingsPath,"r");
-    const bool migrate=!f && ::access(kSettingsPath,F_OK)!=0;
-    if(!f && !migrate)return;
-    if(!f)f=std::fopen(kBackup,"r");
-    if(!f)f=std::fopen("sdmc:/switch/fepor-nx/wide-settings.cfg","r");
-    if(!f)f=std::fopen("sdmc:/switch/fepor-nx/settings.cfg","r");
-    if(f){
-        char line[128],key[24];
+void menu_load() {
+    FILE* f = std::fopen(kSettingsPath, "r");
+    const bool migrate = !f && ::access(kSettingsPath, F_OK) != 0;
+    if (!f && !migrate) return;
+    if (!f) f = std::fopen(kBackup, "r");
+    if (!f) f = std::fopen("sdmc:/switch/fepor-nx/wide-settings.cfg", "r");
+    if (!f) f = std::fopen("sdmc:/switch/fepor-nx/settings.cfg", "r");
+    if (f) {
+        char line[128], key[24];
         int v;
-        while(std::fgets(line,sizeof line,f)){
-            if(std::sscanf(line," %23[a-z] = %9d",key,&v)!=2)continue;
-            if(!std::strcmp(key,"mips") && (v==0 || v==1))menu_state().mips=v;
-            if(!std::strcmp(key,"efbcomp") && (v==0 || v==1))menu_state().efbcomp=v;
-            if(!std::strcmp(key,"chunk") && (v==0 || v==1))menu_state().chunk=v;
-            if(!std::strcmp(key,"spec") && (v==0 || v==1))menu_state().spec=v;
-            for(const Item& it:kItems)
-                if(it.key && !std::strcmp(key,it.key) && v>=0 && v<it.count)
-                    value(it)=(it.value==&MenuState::custom && v==2)?0:v;
+        while (std::fgets(line, sizeof line, f)) {
+            if (std::sscanf(line, " %23[a-z] = %9d", key, &v) != 2) continue;
+            if (!std::strcmp(key, "mips") && (v == 0 || v == 1)) menu_state().mips = v;
+            if (!std::strcmp(key, "efbcomp") && (v == 0 || v == 1)) menu_state().efbcomp = v;
+            if (!std::strcmp(key, "chunk") && (v == 0 || v == 1)) menu_state().chunk = v;
+            if (!std::strcmp(key, "spec") && (v == 0 || v == 1)) menu_state().spec = v;
+            for (const Item& it : kItems)
+                if (it.key && !std::strcmp(key, it.key) && v >= 0 && v < it.count)
+                    value(it) = (it.value == &MenuState::custom && v == 2) ? 0 : v;
         }
         std::fclose(f);
     }
-    if(migrate)menu_save();
+    if (migrate) menu_save();
 }
-void menu_save(){
-    FILE* f=std::fopen(kTemp,"w");
-    if(!f){std::perror("settings.ini write");return;}
-    std::fputs("[display]\n; text/ui: 0 area, 1 nearest, 2 bilinear\n"
-               "; movie: 0 original, 1 stretched, 2 zoom\n; custom: 1 load. All others: 1 on, 0 off\n",f);
-    for(const Item& it:kItems){
-        if(!it.key)continue;
-        const int v=value(it).load();
-        std::fprintf(f,"%s=%d\n",it.key,(it.value==&MenuState::custom && v==2)?0:v);
+void menu_save() {
+    FILE* f = std::fopen(kTemp, "w");
+    if (!f) {
+        std::perror("settings.ini write");
+        return;
     }
-    std::fprintf(f,"mips=%d\n",menu_state().mips.load());
-    std::fprintf(f,"efbcomp=%d\n",menu_state().efbcomp.load());
-    bool failed=std::ferror(f);
-    if(std::fclose(f)!=0 || failed){std::perror("settings.ini flush");return;}
-    const bool exists=::access(kSettingsPath,F_OK)==0;
-    if(exists){
+    std::fputs(
+        "[display]\n; text/ui: 0 area, 1 nearest, 2 bilinear\n"
+        "; movie: 0 original, 1 stretched, 2 zoom\n; custom: 1 load\n; menuhold: 0 press, 1 hold. All others: 1 on, 0 "
+        "off\n",
+        f);
+    for (const Item& it : kItems) {
+        if (!it.key) continue;
+        const int v = value(it).load();
+        std::fprintf(f, "%s=%d\n", it.key, (it.value == &MenuState::custom && v == 2) ? 0 : v);
+    }
+    std::fprintf(f, "mips=%d\n", menu_state().mips.load());
+    std::fprintf(f, "efbcomp=%d\n", menu_state().efbcomp.load());
+    bool failed = std::ferror(f);
+    if (std::fclose(f) != 0 || failed) {
+        std::perror("settings.ini flush");
+        return;
+    }
+    const bool exists = ::access(kSettingsPath, F_OK) == 0;
+    if (exists) {
         std::remove(kBackup);
-        if(std::rename(kSettingsPath,kBackup)){std::perror("settings.ini backup");return;}
+        if (std::rename(kSettingsPath, kBackup)) {
+            std::perror("settings.ini backup");
+            return;
+        }
     }
-    if(std::rename(kTemp,kSettingsPath)){
+    if (std::rename(kTemp, kSettingsPath)) {
         std::perror("settings.ini replace");
-        if(exists)std::rename(kBackup,kSettingsPath);
-    }else std::remove(kBackup);
+        if (exists) std::rename(kBackup, kSettingsPath);
+    } else std::remove(kBackup);
 }
-void menu_action(int move,int change,bool accept){
-    auto& s=menu_state();
-    const int i=s.row.load();
-    const Item& it=kItems[i];
-    if(move){
-        const int first=tab_first(it.tab),rows=tab_rows(it.tab);
-        s.row=first+(i-first+move+rows)%rows;
-        s.confirm=false;
-    }else if(it.value){
-        if(change || accept)value(it)=(value(it).load()+it.count+(change?change:1))%it.count;
-    }else if(accept && !s.confirm.exchange(!s.confirm.load())){
+void menu_action(int move, int change, bool accept) {
+    auto& s = menu_state();
+    const int i = s.row.load();
+    const Item& it = kItems[i];
+    if (move) {
+        const int first = tab_first(it.tab), rows = tab_rows(it.tab);
+        s.row = first + (i - first + move + rows) % rows;
+        s.confirm = false;
+    } else if (it.value) {
+        if (change || accept) value(it) = (value(it).load() + it.count + (change ? change : 1)) % it.count;
+    } else if (accept && !s.confirm.exchange(!s.confirm.load())) {
         // first press: ask again
-    }else if(accept){
-        if(it.kind==Kind::Exit){
-            s.save=true;
-            s.quit=true;
-        }else for(const Item& d:kItems)if(d.value)value(d)=d.def;
+    } else if (accept) {
+        if (it.kind == Kind::Exit) {
+            s.save = true;
+            s.quit = true;
+        } else
+            for (const Item& d : kItems)
+                if (d.value) value(d) = d.def;
     }
     ++s.revision;
 }
-void menu_tab(int step){
-    auto& s=menu_state();
-    s.row=tab_first((kItems[s.row.load()].tab+step+kTabCount)%kTabCount);
-    s.confirm=false;
+void menu_tab(int step) {
+    auto& s = menu_state();
+    s.row = tab_first((kItems[s.row.load()].tab + step + kTabCount) % kTabCount);
+    s.confirm = false;
     ++s.revision;
 }
 // Full RGBA8 snapshots, only on cold uploads. Movie planes never enter here.
-void menu_texture(unsigned char* p,unsigned w,unsigned h,int mode){
-    if(!mode || !w || !h || w>2048 || h>2048)return;
-    size_t n=size_t(w)*h*4;
-    uint64_t id=14695981039346656037ull;
-    for(size_t i=0;i<n;++i)id=(id^p[i])*1099511628211ull;
+void menu_texture(unsigned char* p, unsigned w, unsigned h, int mode) {
+    if (!mode || !w || !h || w > 2048 || h > 2048) return;
+    size_t n = size_t(w) * h * 4;
+    uint64_t id = 14695981039346656037ull;
+    for (size_t i = 0; i < n; ++i) id = (id ^ p[i]) * 1099511628211ull;
     char path[160];
-    std::snprintf(path,sizeof path,"sdmc:/switch/fepor-nx/%s/%ux%u-%016llx.rgba",
-        mode==2?"dump":"textures",w,h,(unsigned long long)id);
-    if(mode==2){
-        static size_t total=0;
-        if(total+n>64u*1024*1024 || ::access(path,F_OK)==0)return;
-        ::mkdir("sdmc:/switch/fepor-nx/dump",0777);
-        FILE* f=std::fopen(path,"wb");
-        if(f){total+=std::fwrite(p,1,n,f);std::fclose(f);}
+    std::snprintf(path, sizeof path, "sdmc:/switch/fepor-nx/%s/%ux%u-%016llx.rgba", mode == 2 ? "dump" : "textures", w,
+                  h, (unsigned long long)id);
+    if (mode == 2) {
+        static size_t total = 0;
+        if (total + n > 64u * 1024 * 1024 || ::access(path, F_OK) == 0) return;
+        ::mkdir("sdmc:/switch/fepor-nx/dump", 0777);
+        FILE* f = std::fopen(path, "wb");
+        if (f) {
+            total += std::fwrite(p, 1, n, f);
+            std::fclose(f);
+        }
         return;
     }
-    FILE* f=std::fopen(path,"rb");
-    if(!f)return;
+    FILE* f = std::fopen(path, "rb");
+    if (!f) return;
     std::vector<unsigned char> buf(n);
-    if(std::fread(buf.data(),1,n,f)==n && std::fgetc(f)==EOF && !std::ferror(f)){
-        std::memcpy(p,buf.data(),n);
+    if (std::fread(buf.data(), 1, n, f) == n && std::fgetc(f) == EOF && !std::ferror(f)) {
+        std::memcpy(p, buf.data(), n);
         ++menu_state().loaded;
     }
     std::fclose(f);

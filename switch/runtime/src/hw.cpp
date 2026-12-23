@@ -71,38 +71,134 @@ bool env_trace_has(const char* key, bool all_counts) {
 
 const char* block_name(uint32_t off) {
     switch (off >> 8) {
-        case 0x00: case 0x01: case 0x02: case 0x03:
-        case 0x04: case 0x05: case 0x06: case 0x07:
-        case 0x08: case 0x09: case 0x0A: case 0x0B:
-        case 0x0C: case 0x0D: case 0x0E: case 0x0F: return "CP";
-        case 0x10: case 0x11: case 0x12: case 0x13:
-        case 0x14: case 0x15: case 0x16: case 0x17:
-        case 0x18: case 0x19: case 0x1A: case 0x1B:
-        case 0x1C: case 0x1D: case 0x1E: case 0x1F: return "PE";
-        case 0x20: case 0x21: case 0x22: case 0x23:
-        case 0x24: case 0x25: case 0x26: case 0x27:
-        case 0x28: case 0x29: case 0x2A: case 0x2B:
-        case 0x2C: case 0x2D: case 0x2E: case 0x2F: return "VI";
-        case 0x30: case 0x31: case 0x32: case 0x33:
-        case 0x34: case 0x35: case 0x36: case 0x37:
-        case 0x38: case 0x39: case 0x3A: case 0x3B:
-        case 0x3C: case 0x3D: case 0x3E: case 0x3F: return "PI";
-        case 0x40: case 0x41: case 0x42: case 0x43:
-        case 0x44: case 0x45: case 0x46: case 0x47:
-        case 0x48: case 0x49: case 0x4A: case 0x4B:
-        case 0x4C: case 0x4D: case 0x4E: case 0x4F: return "MI";
-        case 0x50: case 0x51: case 0x52: case 0x53:
-        case 0x54: case 0x55: case 0x56: case 0x57:
-        case 0x58: case 0x59: case 0x5A: case 0x5B:
-        case 0x5C: case 0x5D: case 0x5E: case 0x5F: return "DSP";
-        case 0x60: case 0x61: case 0x62: case 0x63: return "DI";
-        case 0x64: case 0x65: case 0x66: case 0x67: return "SI";
-        case 0x68: case 0x69: case 0x6A: case 0x6B: return "EXI";
-        case 0x6C: case 0x6D: case 0x6E: case 0x6F: return "AI";
-        case 0x80: case 0x81: case 0x82: case 0x83:
-        case 0x84: case 0x85: case 0x86: case 0x87:
-        case 0x88: case 0x89: case 0x8A: case 0x8B:
-        case 0x8C: case 0x8D: case 0x8E: case 0x8F: return "GXFIFO";
+        case 0x00:
+        case 0x01:
+        case 0x02:
+        case 0x03:
+        case 0x04:
+        case 0x05:
+        case 0x06:
+        case 0x07:
+        case 0x08:
+        case 0x09:
+        case 0x0A:
+        case 0x0B:
+        case 0x0C:
+        case 0x0D:
+        case 0x0E:
+        case 0x0F: return "CP";
+        case 0x10:
+        case 0x11:
+        case 0x12:
+        case 0x13:
+        case 0x14:
+        case 0x15:
+        case 0x16:
+        case 0x17:
+        case 0x18:
+        case 0x19:
+        case 0x1A:
+        case 0x1B:
+        case 0x1C:
+        case 0x1D:
+        case 0x1E:
+        case 0x1F: return "PE";
+        case 0x20:
+        case 0x21:
+        case 0x22:
+        case 0x23:
+        case 0x24:
+        case 0x25:
+        case 0x26:
+        case 0x27:
+        case 0x28:
+        case 0x29:
+        case 0x2A:
+        case 0x2B:
+        case 0x2C:
+        case 0x2D:
+        case 0x2E:
+        case 0x2F: return "VI";
+        case 0x30:
+        case 0x31:
+        case 0x32:
+        case 0x33:
+        case 0x34:
+        case 0x35:
+        case 0x36:
+        case 0x37:
+        case 0x38:
+        case 0x39:
+        case 0x3A:
+        case 0x3B:
+        case 0x3C:
+        case 0x3D:
+        case 0x3E:
+        case 0x3F: return "PI";
+        case 0x40:
+        case 0x41:
+        case 0x42:
+        case 0x43:
+        case 0x44:
+        case 0x45:
+        case 0x46:
+        case 0x47:
+        case 0x48:
+        case 0x49:
+        case 0x4A:
+        case 0x4B:
+        case 0x4C:
+        case 0x4D:
+        case 0x4E:
+        case 0x4F: return "MI";
+        case 0x50:
+        case 0x51:
+        case 0x52:
+        case 0x53:
+        case 0x54:
+        case 0x55:
+        case 0x56:
+        case 0x57:
+        case 0x58:
+        case 0x59:
+        case 0x5A:
+        case 0x5B:
+        case 0x5C:
+        case 0x5D:
+        case 0x5E:
+        case 0x5F: return "DSP";
+        case 0x60:
+        case 0x61:
+        case 0x62:
+        case 0x63: return "DI";
+        case 0x64:
+        case 0x65:
+        case 0x66:
+        case 0x67: return "SI";
+        case 0x68:
+        case 0x69:
+        case 0x6A:
+        case 0x6B: return "EXI";
+        case 0x6C:
+        case 0x6D:
+        case 0x6E:
+        case 0x6F: return "AI";
+        case 0x80:
+        case 0x81:
+        case 0x82:
+        case 0x83:
+        case 0x84:
+        case 0x85:
+        case 0x86:
+        case 0x87:
+        case 0x88:
+        case 0x89:
+        case 0x8A:
+        case 0x8B:
+        case 0x8C:
+        case 0x8D:
+        case 0x8E:
+        case 0x8F: return "GXFIFO";
         default: return "?";
     }
 }
@@ -160,9 +256,8 @@ struct TapSink final : GxSink {
         if (start_ns) {
             ++gaps[std::min<uint32_t>(vi - last_vi, 3)];
             if (now - start_ns >= 2000000000ull) {
-                log_printf("pacing: VI ticks between XFB copies: 0=%u 1=%u 2=%u 3+=%u over %llu ms\n",
-                           gaps[0], gaps[1], gaps[2], gaps[3],
-                           (unsigned long long)((now - start_ns) / 1000000));
+                log_printf("pacing: VI ticks between XFB copies: 0=%u 1=%u 2=%u 3+=%u over %llu ms\n", gaps[0], gaps[1],
+                           gaps[2], gaps[3], (unsigned long long)((now - start_ns) / 1000000));
                 for (auto& n : gaps) n = 0;
                 start_ns = now;
             }
@@ -211,7 +306,7 @@ struct Hw::Impl {
     uint64_t vi_period = 16683000;
     uint64_t retraces = 0;
     std::unique_ptr<GxSink> sink;
-    TapSink tap;                // reused by every burst (was constructed per 32 bytes)
+    TapSink tap;  // reused by every burst (was constructed per 32 bytes)
     AudioSink* audio = nullptr;
     // The game records a display list by pointing the CPU FIFO at a buffer and unlinking it from the GPU.
     bool gx_linked = false;
@@ -245,7 +340,7 @@ struct Hw::Impl {
     uint32_t gx_prod = 0, gx_cons = 0, gx_pending = 0;
     // Under gx_mu. On the Switch every notify is a system call, waiter or not.
     bool gx_worker_asleep = false, gx_guest_waits = false;
-    uint32_t gx_cur_len = 0;  // guest thread only
+    uint32_t gx_cur_len = 0;        // guest thread only
     uint8_t* gx_cur_mem = nullptr;  // guest thread only: current chunk destination (valid while gx_cur_len != 0)
     bool gx_stop = false;
     std::atomic<uint32_t> gx_active{0};
@@ -254,7 +349,7 @@ struct Hw::Impl {
     std::thread gx_thread;
 
     Impl() : mem(kSpan, 0), locked(kLockedSize, 0), gx_slot_mem((size_t)kGxChunks * kGxChunkSize) {
-        // V7: generated code reaches the locked cache inline through this
+        // Generated code reaches the locked cache inline through this
         // pointer (ppc.h lc_ptr); the vector is never resized.
         static_assert(kLockedSize == fepor::kLcSize && kLockedBase == fepor::kLcBase);
         fepor_lc = locked.data();
@@ -285,9 +380,8 @@ uint32_t efb_read(Hw::Impl& s, uint32_t ea, const EfbAccess& a, uint32_t size) {
     uint32_t v = 0;
     if (s.sink && s.sink->peek_efb(a.x, a.y, depth, v)) return v;
     char msg[160];
-    std::snprintf(msg, sizeof msg,
-                  "peek at (%u, %u) cannot be read (no renderer, or outside the EFB); answered %s", a.x, a.y,
-                  depth ? "far Z 0xffffff" : "0");
+    std::snprintf(msg, sizeof msg, "peek at (%u, %u) cannot be read (no renderer, or outside the EFB); answered %s",
+                  a.x, a.y, depth ? "far Z 0xffffff" : "0");
     efb_note(s, kEfbNotePeekNoPixel, msg);
     return depth ? kEfbFarZ : 0;
 }
@@ -304,9 +398,9 @@ void trace_vi_line(Hw::Impl& s) {
     const double secs = std::chrono::duration<double>(now - s.vi_trace_at).count();
     if (secs < 1.0) return;
     log_printf("vi: %.1f retraces/s, %.1f game frames/s; %llu retraces, %llu thread switches\n",
-                 (double)(s.retraces - s.vi_trace_retraces) / secs,
-                 (double)(g_stats.game_frames - s.vi_trace_frames) / secs, (unsigned long long)s.retraces,
-                 (unsigned long long)sched_switches());
+               (double)(s.retraces - s.vi_trace_retraces) / secs,
+               (double)(g_stats.game_frames - s.vi_trace_frames) / secs, (unsigned long long)s.retraces,
+               (unsigned long long)sched_switches());
     s.vi_trace_at = now;
     s.vi_trace_retraces = s.retraces;
     s.vi_trace_frames = g_stats.game_frames;
@@ -348,25 +442,24 @@ uint32_t pi_cause_at(Hw::Impl& s, uint64_t now) {
     if (vi_pending) cause |= 1u << 8;
     if ((s.pe_intsr & 0b0101u) == 0b0101u) cause |= 1u << 9;
     if ((s.pe_intsr & 0b1010u) == 0b1010u) cause |= 1u << 10;
+    // The OS answers disc, controller and memory card interrupts before the audio
+    // one. A real card is slow, so audio always gets its turn; this one finishes at
+    // once, its next interrupt is always waiting, and a save or a card check left
+    // the game without sound until it was over. Let audio go first.
+    if (s.dsp.audio_due() && (be32(&s.mem[kPiIntmsk]) & (1u << 6)) != 0) cause &= ~(1u << 2 | 1u << 3 | 1u << 4);
     return cause;
 }
 
-uint32_t pi_cause(Hw::Impl& s) {
-    return pi_cause_at(s, now_ns());
-}
+uint32_t pi_cause(Hw::Impl& s) { return pi_cause_at(s, now_ns()); }
 
-bool in_locked(uint32_t ea) {
-    return ea >= kLockedBase && ea < kLockedBase + (uint32_t)kLockedSize;
-}
+bool in_locked(uint32_t ea) { return ea >= kLockedBase && ea < kLockedBase + (uint32_t)kLockedSize; }
 
 bool contains(uint32_t ea) {
     const uint32_t p = ea & 0x3FFFFFFFu;
     return (p >= kPhysBase && p < kPhysBase + (uint32_t)kSpan) || in_locked(ea);
 }
 
-uint32_t offset_of(uint32_t ea) {
-    return (ea & 0x3FFFFFFFu) - kPhysBase;
-}
+uint32_t offset_of(uint32_t ea) { return (ea & 0x3FFFFFFFu) - kPhysBase; }
 
 void count_access(Hw::Impl& s) {
     s.accesses += 1;
@@ -466,8 +559,7 @@ void gx_worker_loop(Hw::Impl* sp) {
         s.gx.feed(s.gx_slot_mem.data() + (size_t)slot * kGxChunkSize, len, ram, &tap);
         g_guest_perf.gx_feed_ns.fetch_add(profile_ns() - t0, std::memory_order_relaxed);
         if (s.trace_gx && tap.finish) {
-            std::fprintf(stderr,
-                         "gx: draw done; draws %llu vertices %llu copies %llu unknown %llu bytes %llu\n",
+            std::fprintf(stderr, "gx: draw done; draws %llu vertices %llu copies %llu unknown %llu bytes %llu\n",
                          (unsigned long long)s.gx.stats.draws, (unsigned long long)s.gx.stats.vertices,
                          (unsigned long long)s.gx.stats.copies, (unsigned long long)s.gx.stats.unknown,
                          (unsigned long long)s.gx.stats.bytes);
@@ -531,9 +623,9 @@ void flush_pending(Hw::Impl& s, bool peek) {
         ns[peek] += dt;
         if (now - last >= 2000000000ULL) {
             log_printf("gx waits: PE writes %llu (%llu ms), EFB reads %llu (%llu ms) over %llu ms\n",
-                       (unsigned long long)waits[0], (unsigned long long)(ns[0]/1000000),
-                       (unsigned long long)waits[1], (unsigned long long)(ns[1]/1000000),
-                       (unsigned long long)((now-last)/1000000));
+                       (unsigned long long)waits[0], (unsigned long long)(ns[0] / 1000000),
+                       (unsigned long long)waits[1], (unsigned long long)(ns[1] / 1000000),
+                       (unsigned long long)((now - last) / 1000000));
             last = now;
             waits[0] = waits[1] = ns[0] = ns[1] = 0;
         }
@@ -581,9 +673,7 @@ void pipe_push(Hw::Impl& s, uint32_t value, uint32_t size, uint8_t* ram) {
 
 }  // namespace
 
-void fifo_push_fast(uint32_t value, uint32_t size) {
-    fifo_push_fast_impl(value, size);
-}
+void fifo_push_fast(uint32_t value, uint32_t size) { fifo_push_fast_impl(value, size); }
 
 // ---- CountingSink: default backend, counts what the game draws.
 
@@ -620,17 +710,11 @@ Hw::Hw() : impl_(new Impl()) {
     }
 }
 
-Hw::~Hw() {
-    gx_stop(*impl_);
-}
+Hw::~Hw() { gx_stop(*impl_); }
 
-void Hw::set_video_mode(bool pal) {
-    impl_->vi_period = pal ? 20000000u : 16683000u;
-}
+void Hw::set_video_mode(bool pal) { impl_->vi_period = pal ? 20000000u : 16683000u; }
 
-bool Hw::interrupt_pending() {
-    return interrupt_pending_at(now_ns());
-}
+bool Hw::interrupt_pending() { return interrupt_pending_at(now_ns()); }
 
 bool Hw::interrupt_pending_at(uint64_t now) {
     Impl& s = *impl_;
@@ -748,8 +832,7 @@ void Hw::write(uint32_t ea, uint32_t value, uint32_t size, uint8_t* ram) {
         // Acknowledge only flags already visible to the guest. Do not consume
         // newer worker events until after the current write-one-to-clear.
         const uint32_t ack = value & 12u;
-        const bool visible = size == 2 && ack && (s.pe_intsr & ack) == ack &&
-                             ((s.pe_intsr ^ value) & 3u) == 0;
+        const bool visible = size == 2 && ack && (s.pe_intsr & ack) == ack && ((s.pe_intsr ^ value) & 3u) == 0;
         if (visible) {
             gx_submit_partial(s);
             static bool noted = false;
@@ -786,8 +869,8 @@ void Hw::write(uint32_t ea, uint32_t value, uint32_t size, uint8_t* ram) {
         s.ai.write(off - kAiStart, value);
     } else if (off == kPeIntsr && size == 2) {
         // Flags clear when written with 1; enables are storage.
-        s.pe_intsr =
-            (uint16_t)(((s.pe_intsr & (uint16_t)~0b0011u) | ((uint16_t)value & 0b0011u)) & (uint16_t)~((uint16_t)value & 0b1100u));
+        s.pe_intsr = (uint16_t)(((s.pe_intsr & (uint16_t)~0b0011u) | ((uint16_t)value & 0b0011u)) &
+                                (uint16_t)~((uint16_t)value & 0b1100u));
     } else if (off >= kViDi && off < kViDiEnd) {
         // Each DIx is a 32-bit register the SDK writes as two halfwords. The interrupt status bit clears
         // when written with 0; the enable bit and the position are plain storage.
@@ -839,17 +922,11 @@ bool Hw::gx_decoded(uint32_t ticket) {
     return impl_->gx_stop || (int32_t)(impl_->gx_cons - ticket) >= 0;
 }
 
-bool Hw::disc_loading() const {
-    return impl_->di.loading();
-}
+bool Hw::disc_loading() const { return impl_->di.loading(); }
 
-void Hw::attach_disc(Disc* disc) {
-    impl_->di.attach(disc);
-}
+void Hw::attach_disc(Disc* disc) { impl_->di.attach(disc); }
 
-void Hw::insert_card(int slot, MemCard card) {
-    impl_->exi.insert_card(slot, std::move(card));
-}
+void Hw::insert_card(int slot, MemCard card) { impl_->exi.insert_card(slot, std::move(card)); }
 
 // The guest thread only, with no register access in progress.
 void Hw::reset() {
@@ -875,13 +952,9 @@ void Hw::reset() {
     s.pe_async.store(0);
 }
 
-void Hw::set_language(uint8_t code) {
-    impl_->exi.set_language(code);
-}
+void Hw::set_language(uint8_t code) { impl_->exi.set_language(code); }
 
-void Hw::set_pad(const PadState& p) {
-    impl_->si.set_pad(p);
-}
+void Hw::set_pad(const PadState& p) { impl_->si.set_pad(p); }
 
 void Hw::set_sink(std::unique_ptr<GxSink> sink) {
     if (sink) {
@@ -892,21 +965,13 @@ void Hw::set_sink(std::unique_ptr<GxSink> sink) {
     impl_->tap.inner = impl_->sink.get();
 }
 
-void Hw::set_audio_sink(AudioSink* sink) {
-    impl_->audio = sink;
-}
+void Hw::set_audio_sink(AudioSink* sink) { impl_->audio = sink; }
 
-uint64_t Hw::retraces() const {
-    return impl_->retraces;
-}
+uint64_t Hw::retraces() const { return impl_->retraces; }
 
-GxStats Hw::gx_stats() const {
-    return impl_->gx.stats;
-}
+GxStats Hw::gx_stats() const { return impl_->gx.stats; }
 
-uint8_t* Hw::locked_ptr() {
-    return impl_->locked.data();
-}
+uint8_t* Hw::locked_ptr() { return impl_->locked.data(); }
 
 }  // namespace fepor::rt
 
@@ -916,6 +981,4 @@ extern "C" void fepor_fifo_write(const void* src, int size) {
         fepor::rt::gx_append(*s, static_cast<const uint8_t*>(src), (uint32_t)size);
 }
 
-extern "C" void fepor_fifo_push(uint32_t value, int size) {
-    fepor::rt::fifo_push_fast_impl(value, (uint32_t)size);
-}
+extern "C" void fepor_fifo_push(uint32_t value, int size) { fepor::rt::fifo_push_fast_impl(value, (uint32_t)size); }

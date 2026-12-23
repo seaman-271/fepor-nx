@@ -12,10 +12,11 @@
 namespace fepor_nx {
 namespace {
 
-constexpr uint32_t kOutFrames = 512;              // ~10.7 ms at 48 kHz
-constexpr uint32_t kBufBytes = kOutFrames * 4;    // stereo s16
+constexpr uint32_t kOutFrames = 512;            // ~10.7 ms at 48 kHz
+constexpr uint32_t kBufBytes = kOutFrames * 4;  // stereo s16
 constexpr uint32_t kBufStorage = (kBufBytes + 0xFFF) & ~0xFFFu;
-constexpr int kOutBufCount = 6;                    // ~64 ms of queued audio (fewer underruns)
+constexpr uint32_t kFade = 96;   // 2 ms: ramps around a gap instead of clicks
+constexpr int kOutBufCount = 6;  // ~64 ms of queued audio (fewer underruns)
 
 struct OutBuf {
     AudioOutBuffer b;
@@ -42,8 +43,8 @@ bool AudioOut::open_output() {
     const u32 channels = audoutGetChannelCount();
     const PcmFormat fmt = audoutGetPcmFormat();
     if (out_rate_ == 0 || channels != 2 || fmt != PcmFormat_Int16) {
-        fepor::rt::log_printf("audio: unsupported output (%u Hz, %u ch, format %d); no sound\n",
-                     (unsigned)out_rate_, (unsigned)channels, (int)fmt);
+        fepor::rt::log_printf("audio: unsupported output (%u Hz, %u ch, format %d); no sound\n", (unsigned)out_rate_,
+                              (unsigned)channels, (int)fmt);
         audoutStopAudioOut();
         audoutExit();
         return false;
@@ -141,9 +142,7 @@ void AudioOut::pump_once() {
         std::unique_lock<std::mutex> lk(mu_);
         const size_t avail = ring_.size() / 2 - ring_pos_;
         const double step = (double)src_rate_ / (double)out_rate_;
-        auto needed = [&](unsigned blocks) {
-            return size_t(cursor_ + (blocks * kOutFrames - 1) * step) + 2;
-        };
+        auto needed = [&](unsigned blocks) { return size_t(cursor_ + (blocks * kOutFrames - 1) * step) + 2; };
         // Build ~43 ms of real PCM after a drain. Allow short clips to
         // start after 50 ms, and never queue silence before the first push.
         if (priming_) {
@@ -153,17 +152,26 @@ void AudioOut::pump_once() {
             if (avail < needed(4) && armTicksToNs(now - prime_tick_) < 50000000ull) return;
             priming_ = false;
             prime_tick_ = 0;
+            fade_in_ = true;
         }
         if (avail < needed(1)) {
-            if (queued) return;
-            if (avail < 2) {
+            // Too little for a block. Wait for more while the last one plays, but
+            // send what there is before it ends, so the sound can fade out.
+            if (queued > 1) return;
+            const uint64_t now = armGetSystemTick();
+            if (!low_tick_) low_tick_ = now;
+            if (queued == 1 && armTicksToNs(now - low_tick_) < 8000000ull) return;
+            if (avail < 2 && !last_[0] && !last_[1]) {
                 ++underruns_;
                 priming_ = true;
+                low_tick_ = 0;
                 return;
             }
         }
+        low_tick_ = 0;
         const int16_t* src = ring_.empty() ? nullptr : ring_.data() + ring_pos_ * 2;
         bool short_of_data = false;
+        uint32_t real = kOutFrames;  // frames with sound
         for (uint32_t k = 0; k < kOutFrames; k++) {
             const size_t idx = (size_t)cursor_;
             if (src && idx + 1 < avail) {
@@ -174,11 +182,24 @@ void AudioOut::pump_once() {
                 out[k * 2 + 1] = (int16_t)std::clamp<int32_t>((int32_t)std::lround(r), -32768, 32767);
                 cursor_ += step;
             } else {
-                out[k * 2] = 0;
-                out[k * 2 + 1] = 0;
+                if (!short_of_data) real = k;
                 short_of_data = true;
+                // Let the last value die away.
+                const int32_t left = k - real < kFade ? (int32_t)(kFade - 1 - (k - real)) : 0;
+                for (int ch = 0; ch < 2; ch++) {
+                    const int32_t from = real ? out[(real - 1) * 2 + ch] : last_[ch];
+                    out[k * 2 + ch] = (int16_t)(from * left / (int32_t)kFade);
+                }
             }
         }
+        if (fade_in_ && real) {
+            for (uint32_t k = 0; k < std::min(kFade, real); k++)
+                for (int ch = 0; ch < 2; ch++)
+                    out[k * 2 + ch] = (int16_t)(out[k * 2 + ch] * (int32_t)k / (int32_t)kFade);
+            fade_in_ = false;
+        }
+        last_[0] = out[kOutFrames * 2 - 2];
+        last_[1] = out[kOutFrames * 2 - 1];
         if (short_of_data) {
             ++underruns_;
             priming_ = true;
@@ -219,9 +240,11 @@ void AudioOut::pump_once() {
         busy_[i] = true;
         ++queued;
         if (report) {
-            fepor::rt::log_printf("audio: pushes %llu, in frames %llu, out frames %llu, src %u Hz, out %u Hz, peak %llu, starvation events %llu\n",
-                (unsigned long long)pushes, (unsigned long long)input, (unsigned long long)frames_out_,
-                (unsigned)rate, (unsigned)out_rate_, (unsigned long long)peak_, (unsigned long long)underruns_);
+            fepor::rt::log_printf(
+                "audio: pushes %llu, in frames %llu, out frames %llu, src %u Hz, out %u Hz, peak %llu, starvation "
+                "events %llu\n",
+                (unsigned long long)pushes, (unsigned long long)input, (unsigned long long)frames_out_, (unsigned)rate,
+                (unsigned)out_rate_, (unsigned long long)peak_, (unsigned long long)underruns_);
         }
         if (short_of_data) return;
     }

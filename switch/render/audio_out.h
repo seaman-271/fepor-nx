@@ -46,6 +46,9 @@ private:
     // Audio thread only. Re-prime after a complete drain, never on a short push.
     bool priming_ = true;
     uint64_t prime_tick_ = 0;
+    uint64_t low_tick_ = 0;  // since when the next block is short
+    bool fade_in_ = false;
+    int16_t last_[2] = {};  // last sample queued
     bool opened_ = false;
     bool failed_ = false;
     bool thread_started_ = false;

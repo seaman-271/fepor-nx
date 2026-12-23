@@ -16,9 +16,7 @@
 namespace fepor::rt {
 namespace {
 
-uint32_t be32(const uint8_t* p) {
-    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
-}
+uint32_t be32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
 constexpr uint64_t kBootBinSize = 0x440;
 constexpr uint64_t kBi2Offset = 0x440;
@@ -58,7 +56,7 @@ bool Disc::open(const std::string& iso_path, std::string* err) {
     }
     fd_ = ::open(iso_path.c_str(), O_RDONLY);
     if (fd_ < 0) return fail(err, "cannot open disc image " + iso_path);
-    struct stat st {};
+    struct stat st{};
     if (fstat(fd_, &st) != 0) return fail(err, "cannot stat disc image " + iso_path);
     size_ = (uint64_t)st.st_size;
     boot_.assign(kBootBinSize, 0);
@@ -104,7 +102,7 @@ bool Disc::read_at(uint64_t offset, uint8_t* buf, size_t len) const {
     return true;
 }
 
-// V37: Ike's extra Iron Swords. The US release left an event in chapter 1's
+// Ike's extra Iron Swords. The US release left an event in chapter 1's
 // script (function 28 of Scripts/C02.cmb) that hands him three more on turn 1,
 // besides the one he gets after the prologue. Its body returns at once instead.
 void Disc::find_sword_event(const std::vector<uint8_t>& fst) {
@@ -112,10 +110,10 @@ void Disc::find_sword_event(const std::vector<uint8_t>& fst) {
     if (fst.size() < 12) return;
     const size_t n = be32(fst.data() + 8);
     if (n > fst.size() / 12) return;
-    static constexpr uint8_t kEvent[43] = {
-        0x07, 0x00, 0x1d, 0x05, 0x0b, 0x38, 0x08, 0x63, 0x01, 0x21, 0x01, 0x00, 0x1d, 0x0b, 0x09,
-        0x38, 0x0b, 0x17, 0x02, 0x20, 0x01, 0x00, 0x1d, 0x0b, 0x09, 0x38, 0x0b, 0x17, 0x02, 0x20,
-        0x01, 0x00, 0x1d, 0x0b, 0x09, 0x38, 0x0b, 0x17, 0x02, 0x20, 0x19, 0x00, 0x39};
+    static constexpr uint8_t kEvent[43] = {0x07, 0x00, 0x1d, 0x05, 0x0b, 0x38, 0x08, 0x63, 0x01, 0x21, 0x01,
+                                           0x00, 0x1d, 0x0b, 0x09, 0x38, 0x0b, 0x17, 0x02, 0x20, 0x01, 0x00,
+                                           0x1d, 0x0b, 0x09, 0x38, 0x0b, 0x17, 0x02, 0x20, 0x01, 0x00, 0x1d,
+                                           0x0b, 0x09, 0x38, 0x0b, 0x17, 0x02, 0x20, 0x19, 0x00, 0x39};
     for (size_t i = 1; i < n; i++) {
         const uint8_t* e = fst.data() + i * 12;
         const size_t name = n * 12 + (be32(e) & 0xFFFFFFu);
@@ -193,105 +191,62 @@ bool boot_machine(Machine& m, Disc& disc, uint32_t* entry, std::string* err) {
     }
     // Same GFEE01 revision as the generated wide code. Validate before applying.
     if (disc.game_id() != "GFEE01") return fail(err, "Wide build requires GFEE01");
-    // V37: the community code this started from made the 2D picture 812 units wide,
-    // which left it 5% too wide on screen. 4:3 to 16:9 is 640 x 4/3 = 853.3 units,
+    // Based on the community's widescreen code, which makes the 2D picture 812 units
+    // wide and so 5% too wide on screen. 4:3 to 16:9 is 640 x 4/3 = 853.3 units,
     // from -101.3 to 752, centred on the game's 304. Elements at the sides move.
-    static constexpr struct WideWord { uint32_t addr, oldValue, value; bool check; } wideWords[] = {
-        {0x80007b48u,0x481faff5u,0x4bffc0b9u,true},
-        {0x80007ffcu,0x481fab41u,0x4bffbc05u,true},
-        {0x80008378u,0x481fa7c5u,0x4bffb889u,true},
-        {0x80008724u,0x481fa419u,0x4bffb4ddu,true},
-        {0x80008a94u,0x481fa0a9u,0x4bffb16du,true},
-        {0x8004ddc8u,0x7c7f1b78u,0x3be0ffffu,true},
-        {0x80056b38u,0xc02285a8u,0xc022b4a0u,true},
-        {0x800683fcu,0xec010024u,0xc002b398u,true},
-        {0x800723d4u,0x38600190u,0x386001e9u,true},
-        {0x8007cb74u,0xc02288b8u,0xc022b4a0u,true},
-        {0x8007cb7cu,0xfc600890u,0xc06288b8u,true},
-        {0x8007cb80u,0xfc800890u,0xfc801890u,true},
-        {0x8007cbe0u,0xc02288b8u,0xc022b4a0u,true},
-        {0x800854ccu,0xc02288b8u,0xc022b4a0u,true},
-        {0x80085538u,0xc02288b8u,0xc022b4a0u,true},
-        {0x8008f42cu,0x7c7c1b78u,0x3b801000u,true},
-        {0x8009a714u,0xc0428c84u,0xc042b4a0u,true},
-        {0x8009a808u,0xc0428c84u,0xc042b4a0u,true},
-        {0x800a60d0u,0x20860260u,0x38c001e8u,true},
-        {0x800a60d8u,0x5484f87eu,0x38800040u,true},
-        {0x800a82d4u,0xc0229000u,0xc022b4a0u,true},
-        {0x800a82dcu,0xfc400890u,0xc0429000u,true},
-        {0x800aeac8u,0xc022911cu,0xc022b4a0u,true},
-        {0x800aeb28u,0xc022911cu,0xc022b4a0u,true},
-        {0x800b8bc4u,0x7c791b78u,0x3b230065u,true},
-        {0x800b8cccu,0x7c7a1b78u,0x3b43ffa7u,true},
-        {0x800c6134u,0x4813ca09u,0x4bf3dacdu,true},
-        {0x800c64b0u,0x4813c68du,0x4bf3d751u,true},
-        {0x800c6818u,0x4813c325u,0x4bf3d3e9u,true},
-        {0x800c6f14u,0x4813bc29u,0x4bf3ccedu,true},
-        {0x800e27bcu,0xc0229388u,0xc022b4a0u,true},
-        {0x800e27ccu,0xfc400890u,0xc0429388u,true},
-        {0x800e27d4u,0xc082938cu,0xc082b4a4u,true},
-        {0x8010a378u,0xa87f000cu,0x4bef9894u,true},
-        {0x8011a35cu,0x38e00260u,0x38e0ff9au,true},
-        {0x8011a37cu,0xb13f000au,0xb0ff000au,true},
-        {0x8011a384u,0xb0ff000eu,0xb09f000eu,true},
-        {0x8011a394u,0xb0ff0016u,0xb09f0016u,true},
-        {0x801257bcu,0xc02297acu,0xc022b4a0u,true},
-        {0x801257c4u,0xfc400890u,0xc04297acu,true},
-        {0x801257c8u,0xc08297a8u,0xc082b4a4u,true},
-        {0x801328b0u,0x3860017cu,0x386001e1u,true},
-        {0x80142f34u,0xb01d0114u,0x4bec0cf0u,true},
-        {0x80165670u,0x38600000u,0x3860ff9au,true},
-        {0x80165674u,0xa8bf000eu,0x38a00358u,true},
-        {0x8016e104u,0xc0229ed4u,0xc022b4a0u,true},
-        {0x8016e10cu,0xfc400890u,0xc0429ed4u,true},
-        {0x8018e71cu,0xc022a240u,0xc022b4a0u,true},
-        {0x8018e724u,0xfc600890u,0xc062a240u,true},
-        {0x8018e728u,0xfc800890u,0xfc801890u,true},
-        {0x8018e788u,0xc022a240u,0xc022b4a0u,true},
-        {0x80190b40u,0x3884fffeu,0x3884ffc3u,true},
-        {0x801b4444u,0xc022a564u,0xc022b4a0u,true},
-        {0x801b4448u,0xfc400890u,0xc042a564u,true},
-        {0x801b444cu,0xfc600890u,0xfc601090u,true},
-        {0x801b4450u,0xfc800890u,0xfc801090u,true},
-        {0x801eb9ecu,0x38e00260u,0x38e0ff9au,true},
-        {0x801eba0cu,0xb13f000au,0xb0ff000au,true},
-        {0x801eba14u,0xb0ff000eu,0xb09f000eu,true},
-        {0x801eba24u,0xb0ff0016u,0xb09f0016u,true},
-        {0x80236bb4u,0xc882b4a0u,0xc882b508u,true},
-        {0x80369138u,0x44180000u,0x44555555u,true},
-        {0x80369420u,0x44180000u,0x44555555u,true},
-        {0x803697a4u,0x43fa0000u,0x44104000u,true},
-        {0x803697a8u,0x43d80000u,0x43fd8000u,true},
-        {0x80369b6cu,0x44180000u,0x44555555u,true},
-        {0x80369c9cu,0x44200000u,0x44555555u,true},
-        {0x8036ab24u,0x44180000u,0x44555555u,true},
-        {0x8036ad98u,0x441d8000u,0x443e0000u,true},
-        {0x8036adb8u,0x43ce0000u,0x44004000u,true},
-        {0x8036add8u,0x44180000u,0x44555555u,true},
-        {0x8036b0fcu,0x44180000u,0x44555555u,true},
-        {0x8036c000u,0x41700000u,0xc2caaaabu,true},
-        {0x8036c004u,0x00000000u,0x443c0000u,true},
-        {0x80003c00u,0x00000000u,0xc062b4a0u,true},
-        {0x80003c04u,0x00000000u,0xc082b4a4u,true},
-        {0x80003c08u,0x00000000u,0x481fef34u,true},
-        {0x80003c0cu,0x00000000u,0xa87f000cu,true},
-        {0x80003c10u,0x00000000u,0x28030260u,true},
-        {0x80003c14u,0x00000000u,0x4082000cu,true},
-        {0x80003c18u,0x00000000u,0x3800ff9au,true},
-        {0x80003c1cu,0x00000000u,0x38600358u,true},
-        {0x80003c20u,0x00000000u,0x4810675cu,true},
-        {0x80003c24u,0x00000000u,0x38e70059u,true},
-        {0x80003c28u,0x00000000u,0x39800010u,true},
-        {0x80003c2cu,0x00000000u,0xb19d0114u,true},
-        {0x80003c30u,0x00000000u,0x4813f308u,true},
-        {0x80056ba4u,0xc02285a8u,0xc022b4a0u,true},
-        {0x80056ba8u,0xfc400890u,0xc04285a8u,true},
-        {0x80056bacu,0xfc600890u,0xfc601090u,true},
-        {0x80056bb0u,0xfc800890u,0xfc801890u,true},
+    static constexpr struct WideWord {
+        uint32_t addr, oldValue, value;
+        bool check;
+    } wideWords[] = {
+        {0x80007b48u, 0x481faff5u, 0x4bffc0b9u, true}, {0x80007ffcu, 0x481fab41u, 0x4bffbc05u, true},
+        {0x80008378u, 0x481fa7c5u, 0x4bffb889u, true}, {0x80008724u, 0x481fa419u, 0x4bffb4ddu, true},
+        {0x80008a94u, 0x481fa0a9u, 0x4bffb16du, true}, {0x8004ddc8u, 0x7c7f1b78u, 0x3be0ffffu, true},
+        {0x80056b38u, 0xc02285a8u, 0xc022b4a0u, true}, {0x800683fcu, 0xec010024u, 0xc002b398u, true},
+        {0x800723d4u, 0x38600190u, 0x386001e9u, true}, {0x8007cb74u, 0xc02288b8u, 0xc022b4a0u, true},
+        {0x8007cb7cu, 0xfc600890u, 0xc06288b8u, true}, {0x8007cb80u, 0xfc800890u, 0xfc801890u, true},
+        {0x8007cbe0u, 0xc02288b8u, 0xc022b4a0u, true}, {0x800854ccu, 0xc02288b8u, 0xc022b4a0u, true},
+        {0x80085538u, 0xc02288b8u, 0xc022b4a0u, true}, {0x8008f42cu, 0x7c7c1b78u, 0x3b801000u, true},
+        {0x8009a714u, 0xc0428c84u, 0xc042b4a0u, true}, {0x8009a808u, 0xc0428c84u, 0xc042b4a0u, true},
+        {0x800a60d0u, 0x20860260u, 0x38c001e8u, true}, {0x800a60d8u, 0x5484f87eu, 0x38800040u, true},
+        {0x800a82d4u, 0xc0229000u, 0xc022b4a0u, true}, {0x800a82dcu, 0xfc400890u, 0xc0429000u, true},
+        {0x800aeac8u, 0xc022911cu, 0xc022b4a0u, true}, {0x800aeb28u, 0xc022911cu, 0xc022b4a0u, true},
+        {0x800b8bc4u, 0x7c791b78u, 0x3b230065u, true}, {0x800b8cccu, 0x7c7a1b78u, 0x3b43ffa7u, true},
+        {0x800c6134u, 0x4813ca09u, 0x4bf3dacdu, true}, {0x800c64b0u, 0x4813c68du, 0x4bf3d751u, true},
+        {0x800c6818u, 0x4813c325u, 0x4bf3d3e9u, true}, {0x800c6f14u, 0x4813bc29u, 0x4bf3ccedu, true},
+        {0x800e27bcu, 0xc0229388u, 0xc022b4a0u, true}, {0x800e27ccu, 0xfc400890u, 0xc0429388u, true},
+        {0x800e27d4u, 0xc082938cu, 0xc082b4a4u, true}, {0x8010a378u, 0xa87f000cu, 0x4bef9894u, true},
+        {0x8011a35cu, 0x38e00260u, 0x38e0ff9au, true}, {0x8011a37cu, 0xb13f000au, 0xb0ff000au, true},
+        {0x8011a384u, 0xb0ff000eu, 0xb09f000eu, true}, {0x8011a394u, 0xb0ff0016u, 0xb09f0016u, true},
+        {0x801257bcu, 0xc02297acu, 0xc022b4a0u, true}, {0x801257c4u, 0xfc400890u, 0xc04297acu, true},
+        {0x801257c8u, 0xc08297a8u, 0xc082b4a4u, true}, {0x801328b0u, 0x3860017cu, 0x386001e1u, true},
+        {0x80142f34u, 0xb01d0114u, 0x4bec0cf0u, true}, {0x80165670u, 0x38600000u, 0x3860ff9au, true},
+        {0x80165674u, 0xa8bf000eu, 0x38a00358u, true}, {0x8016e104u, 0xc0229ed4u, 0xc022b4a0u, true},
+        {0x8016e10cu, 0xfc400890u, 0xc0429ed4u, true}, {0x8018e71cu, 0xc022a240u, 0xc022b4a0u, true},
+        {0x8018e724u, 0xfc600890u, 0xc062a240u, true}, {0x8018e728u, 0xfc800890u, 0xfc801890u, true},
+        {0x8018e788u, 0xc022a240u, 0xc022b4a0u, true}, {0x80190b40u, 0x3884fffeu, 0x3884ffc3u, true},
+        {0x801b4444u, 0xc022a564u, 0xc022b4a0u, true}, {0x801b4448u, 0xfc400890u, 0xc042a564u, true},
+        {0x801b444cu, 0xfc600890u, 0xfc601090u, true}, {0x801b4450u, 0xfc800890u, 0xfc801090u, true},
+        {0x801eb9ecu, 0x38e00260u, 0x38e0ff9au, true}, {0x801eba0cu, 0xb13f000au, 0xb0ff000au, true},
+        {0x801eba14u, 0xb0ff000eu, 0xb09f000eu, true}, {0x801eba24u, 0xb0ff0016u, 0xb09f0016u, true},
+        {0x80236bb4u, 0xc882b4a0u, 0xc882b508u, true}, {0x80369138u, 0x44180000u, 0x44555555u, true},
+        {0x80369420u, 0x44180000u, 0x44555555u, true}, {0x803697a4u, 0x43fa0000u, 0x44104000u, true},
+        {0x803697a8u, 0x43d80000u, 0x43fd8000u, true}, {0x80369b6cu, 0x44180000u, 0x44555555u, true},
+        {0x80369c9cu, 0x44200000u, 0x44555555u, true}, {0x8036ab24u, 0x44180000u, 0x44555555u, true},
+        {0x8036ad98u, 0x441d8000u, 0x443e0000u, true}, {0x8036adb8u, 0x43ce0000u, 0x44004000u, true},
+        {0x8036add8u, 0x44180000u, 0x44555555u, true}, {0x8036b0fcu, 0x44180000u, 0x44555555u, true},
+        {0x8036c000u, 0x41700000u, 0xc2caaaabu, true}, {0x8036c004u, 0x00000000u, 0x443c0000u, true},
+        {0x80003c00u, 0x00000000u, 0xc062b4a0u, true}, {0x80003c04u, 0x00000000u, 0xc082b4a4u, true},
+        {0x80003c08u, 0x00000000u, 0x481fef34u, true}, {0x80003c0cu, 0x00000000u, 0xa87f000cu, true},
+        {0x80003c10u, 0x00000000u, 0x28030260u, true}, {0x80003c14u, 0x00000000u, 0x4082000cu, true},
+        {0x80003c18u, 0x00000000u, 0x3800ff9au, true}, {0x80003c1cu, 0x00000000u, 0x38600358u, true},
+        {0x80003c20u, 0x00000000u, 0x4810675cu, true}, {0x80003c24u, 0x00000000u, 0x38e70059u, true},
+        {0x80003c28u, 0x00000000u, 0x39800010u, true}, {0x80003c2cu, 0x00000000u, 0xb19d0114u, true},
+        {0x80003c30u, 0x00000000u, 0x4813f308u, true}, {0x80056ba4u, 0xc02285a8u, 0xc022b4a0u, true},
+        {0x80056ba8u, 0xfc400890u, 0xc04285a8u, true}, {0x80056bacu, 0xfc600890u, 0xfc601090u, true},
+        {0x80056bb0u, 0xfc800890u, 0xfc801890u, true},
     };
     for (const auto& w : wideWords)
-        if (w.check && m.read_u32(w.addr) != w.oldValue)
-            return fail(err, "Wrong disc revision for native widescreen");
+        if (w.check && m.read_u32(w.addr) != w.oldValue) return fail(err, "Wrong disc revision for native widescreen");
     for (const auto& w : wideWords) m.write_u32(w.addr, w.value);
     log_printf("wide: GFEE01 camera and UI patch active\n");
     // BSS (h+0xD8/h+0xDC) is already zero: MEM1 starts zeroed and was never used
@@ -322,15 +277,15 @@ bool boot_machine(Machine& m, Disc& disc, uint32_t* entry, std::string* err) {
     m.write_u32(0x800000EC, top);                  // top of RAM
     m.write_u32(0x800000F0, kRamSize);             // simulated memory size
     m.write_u32(0x800000F4, bi2_addr);
-    m.write_u32(0x800000F8, 162000000u);           // bus clock
-    m.write_u32(0x800000FC, 486000000u);           // CPU clock
+    m.write_u32(0x800000F8, 162000000u);  // bus clock
+    m.write_u32(0x800000FC, 486000000u);  // CPU clock
 
     *entry = be32(h + 0xE0);
     m.hw.attach_disc(&disc);
     return true;
 }
 
-// V37: start again from power-on state, as the console does after a reset.
+// Start again from power-on state, as the console does after a reset.
 bool reboot_machine(Machine& m, Disc& disc, uint32_t* entry, std::string* err) {
     m.hw.reset();
     std::fill(m.ram.begin(), m.ram.end(), 0);
@@ -339,7 +294,7 @@ bool reboot_machine(Machine& m, Disc& disc, uint32_t* entry, std::string* err) {
     return boot_machine(m, disc, entry, err);
 }
 
-// V33: the logos are steps of a command list in the game's data (GFEE01). Lists
+// The logos are steps of a command list in the game's data (GFEE01). Lists
 // use words of (argument << 16 | command), some followed by an address. After its
 // setup, E_OpeningLogo shows the health warning and three logos (0x8028d7d4).
 // Replace them with the list's own remaining steps: wait for the background

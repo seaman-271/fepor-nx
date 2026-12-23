@@ -1,7 +1,7 @@
 #version 460
 // Small specialised TEV shader for the most common one-stage UI formulas.
 // The renderer picks it only when every field that affects the output matches
-// one of the fixed formulas below (see fast_mode_for() in render_dk.cpp):
+// one of the fixed formulas below (see fast_mode_for() in tev_spec.h):
 //   1: colour = tex.rgb * ras.rgb, alpha = tex.a * ras.a   (textured, textured alpha)
 //   2: colour = ras.rgb,           alpha = ras.a           (solid vertex colour)
 //   3: colour = tex.rgb * ras.rgb, alpha = ras.a           (textured fade)

@@ -109,21 +109,11 @@ struct Exi::Impl {
                 word = v;
                 break;
             }
-            case MAR:
-                word = channel.mar;
-                break;
-            case LENGTH:
-                word = channel.length;
-                break;
-            case CR:
-                word = channel.cr;
-                break;
-            case DATA:
-                word = channel.data;
-                break;
-            default:
-                word = 0;
-                break;
+            case MAR: word = channel.mar; break;
+            case LENGTH: word = channel.length; break;
+            case CR: word = channel.cr; break;
+            case DATA: word = channel.data; break;
+            default: word = 0; break;
         }
         if (size == 0) return 0;
         if (size >= 4) return word;
@@ -159,15 +149,9 @@ struct Exi::Impl {
                 }
                 break;
             }
-            case MAR:
-                channel.mar = value & 0x03FFFFE0u;
-                break;
-            case LENGTH:
-                channel.length = value & 0x03FFFFE0u;
-                break;
-            case DATA:
-                channel.data = value;
-                break;
+            case MAR: channel.mar = value & 0x03FFFFE0u; break;
+            case LENGTH: channel.length = value & 0x03FFFFE0u; break;
+            case DATA: channel.data = value; break;
             case CR:
                 channel.cr = value;
                 if (value & 1) {
@@ -176,8 +160,7 @@ struct Exi::Impl {
                     channel.csr |= CSR_TCINT;
                 }
                 break;
-            default:
-                break;
+            default: break;
         }
     }
 
@@ -196,10 +179,12 @@ struct Exi::Impl {
                 const size_t mar = channel.mar;
                 if (rw == 0) {
                     std::vector<uint8_t> bytes = channel.card.dma_read(len);
-                    if (mar + bytes.size() > ram_len) die("exi: card DMA read outside RAM (mar 0x%zx len 0x%zx)", mar, bytes.size());
+                    if (mar + bytes.size() > ram_len)
+                        die("exi: card DMA read outside RAM (mar 0x%zx len 0x%zx)", mar, bytes.size());
                     std::memcpy(ram + mar, bytes.data(), bytes.size());
                 } else {
-                    if (mar + len > ram_len) die("exi: card DMA write outside RAM (mar 0x%zx len 0x%zx)", mar, (size_t)len);
+                    if (mar + len > ram_len)
+                        die("exi: card DMA write outside RAM (mar 0x%zx len 0x%zx)", mar, (size_t)len);
                     channel.card.dma_write(ram + mar, len);
                 }
             } else {
@@ -228,7 +213,8 @@ struct Exi::Impl {
             const size_t mar = channel.mar;
             if (rw == 0) {
                 std::vector<uint8_t> bytes = device_read(c, len);
-                if (mar + bytes.size() > ram_len) die("exi: IPL DMA read outside RAM (mar 0x%zx len 0x%zx)", mar, bytes.size());
+                if (mar + bytes.size() > ram_len)
+                    die("exi: IPL DMA read outside RAM (mar 0x%zx len 0x%zx)", mar, bytes.size());
                 std::memcpy(ram + mar, bytes.data(), bytes.size());
             } else {
                 if (mar + len > ram_len) die("exi: IPL DMA write outside RAM (mar 0x%zx len 0x%zx)", mar, (size_t)len);
@@ -326,24 +312,14 @@ struct Exi::Impl {
 Exi::Exi() : impl_(std::make_unique<Impl>()) {}
 Exi::~Exi() = default;
 
-void Exi::set_language(uint8_t code) {
-    impl_->set_language(code);
-}
+void Exi::set_language(uint8_t code) { impl_->set_language(code); }
 
-uint32_t Exi::read(uint32_t off, uint32_t size) {
-    return impl_->read(off, size);
-}
+uint32_t Exi::read(uint32_t off, uint32_t size) { return impl_->read(off, size); }
 
-void Exi::write(uint32_t off, uint32_t value, uint8_t* ram) {
-    impl_->write(off, value, ram);
-}
+void Exi::write(uint32_t off, uint32_t value, uint8_t* ram) { impl_->write(off, value, ram); }
 
-void Exi::insert_card(int slot, MemCard card) {
-    impl_->insert_card(slot, std::move(card));
-}
+void Exi::insert_card(int slot, MemCard card) { impl_->insert_card(slot, std::move(card)); }
 
-bool Exi::interrupt_pending() const {
-    return impl_->interrupt_pending();
-}
+bool Exi::interrupt_pending() const { return impl_->interrupt_pending(); }
 
 }  // namespace fepor::rt
