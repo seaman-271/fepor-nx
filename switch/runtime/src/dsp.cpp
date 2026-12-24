@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "ax_internal.h"
+#include "fepor/state_io.h"
 #include "fepor/rt.h"
 
 namespace fepor::rt {
@@ -179,6 +180,15 @@ void Dsp::Impl::aram_dma(uint8_t* ram, size_t ram_len) {
 
 Dsp::Dsp() : impl_(std::make_unique<Impl>()) {}
 Dsp::~Dsp() = default;
+
+void Dsp::state(StateIo& io) {
+    Impl& s = *impl_;
+    io(s.regs, s.control, s.to_dsp, s.from_dsp, s.expect_start, s.ax_on);
+    io(s.ai_dma_on, s.ai_dma_len, s.has_ai_next, s.ai_start_written, s.ai_owed, s.ai_rate, s.ai_direct);
+    io.time(s.ai_next);
+    io.bytes(s.aram.data(), s.aram.size());
+    s.ax.state(io);
+}
 
 void Dsp::tick(uint32_t rate) { impl_->tick_at(rate, now_ns()); }
 

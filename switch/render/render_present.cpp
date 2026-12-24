@@ -37,7 +37,7 @@ constexpr float kScreenAspect = 16.0f / 9.0f;
 
 bool Renderer::on_copy(const Event& ev) {
     CopyImage& copy = copyImages_[ev.copy_id % (int64_t)kCopySlots];
-    const NativeGrid grid = native_grid(resIndex_);
+    const NativeGrid grid = this->grid();
     const int x = (int)ev.x, y = (int)ev.y;
     const int left = std::clamp(grid.x(x), 0, (int)efbW_ - 1);
     const int top = std::clamp(grid.y(y), 0, (int)efbH_ - 1);
@@ -46,8 +46,12 @@ bool Renderer::on_copy(const Event& ev) {
     copy.w = (uint32_t)std::max(1, right - left);
     copy.h = (uint32_t)std::max(1, bottom - top);
     copy.guestX = float(x);
+    copy.guestY = float(y);
     copy.guestW = float(ev.w);
+    copy.guestH = float(ev.h);
     copy.id = ev.copy_id;
+    copy.marks = marks_.box;
+    copy.marksKnown = marks_.known;
     if (left >= right || top >= bottom) return true;  // nothing to copy
     if (!reserve(256, 0)) return true;
     Slot& s = slots_[curSlot_];
@@ -122,7 +126,7 @@ bool Renderer::finish_scene() {
     const bool movie = scene.movie;
     // The stats screen has the edges of a dialogue backdrop too, but it also
     // draws an outline, and it does fill the wide picture.
-    const bool dialogue = !movie && !scene.outline && !scene.base && fullPicture;
+    const bool dialogue = wide_ && !movie && !scene.outline && !scene.base && fullPicture;
     const bool battle = scene.battleHud;
     log_scene(movie, dialogue, battle);
 
@@ -133,14 +137,15 @@ bool Renderer::finish_scene() {
     if (!battle && (battleShown_ || (fightShown_ && !fight))) fepor::rt::forecast_done();
     if (!battle) expShown_ = 0.f;
     expShown_ = std::max(expShown_, std::min(scene.expAlpha, 1.f));
-    update_forecast((fight ? scene.fightAlpha : scene.hudAlpha) * (1.f - expShown_));
+    update_forecast((fight ? scene.fightAlpha : scene.hudAlpha) * (1.f - expShown_) * (1.f - std::min(scene.talkAlpha, 1.f)));
     forecastFade_ = scene.hudFade;
 
     update_border(dialogue, scene.dialogueBox, scene.black);
 
     statsShown_ = scene.outline && fullPicture;
     baseShown_ = scene.base;
-    baseWindowCount_ = scene.base ? scene.windowCount : 0;
+    prepareShown_ = scene.shade && (scene.mapBar || prepareShown_);  // the trade screen has no bar
+    baseWindowCount_ = baseShown_ || prepareShown_ ? scene.windowCount : 0;
     std::copy_n(scene.windows, baseWindowCount_, baseWindows_);
     battleShown_ = battle;
     fightShown_ = fight;
@@ -148,14 +153,9 @@ bool Renderer::finish_scene() {
     panelFrame_ ^= 1u;
     panelCount_[panelFrame_] = 0;
     scene_ = Scene{};
+    if (!wide_) return false;  // nothing is drawn at its sides
     return movie ? menu_state().movie.load(std::memory_order_relaxed) == 0 : dialogue;
 }
-
-struct Renderer::PresentArea {
-    uint32_t x, y, w, h;             // source in EFB pixels
-    float left, top, width, height;  // on the screen
-    uint32_t fullWidth;              // source width without the black sides
-};
 
 // Integer source rectangle and an equally sized centred viewport: at 720p and
 // 1080p nothing is scaled.
@@ -165,7 +165,7 @@ Renderer::PresentArea Renderer::present_area(const Event& ev, bool blackSides) c
     const uint32_t gy = std::min<uint32_t>(ev.y, screenH - 1);
     const uint32_t gw = std::min<uint32_t>(std::max<uint32_t>(ev.w, 1), screenW - gx);
     const uint32_t gh = std::min<uint32_t>(std::max<uint32_t>(ev.h, 1), screenH - gy);
-    const NativeGrid grid = native_grid(resIndex_);
+    const NativeGrid grid = this->grid();
     const bool crop = blackSides && gx == 0 && gy == 0 && gw == 608 && gh == 448;
 
     PresentArea area;
@@ -175,9 +175,10 @@ Renderer::PresentArea Renderer::present_area(const Event& ev, bool blackSides) c
     area.h = grid.y(gy + gh) - area.y;
     area.fullWidth = grid.x(gx + gw) - grid.x(gx);
     const float screenWidth = float(width_), screenHeight = float(height_);
-    const float width = std::min(screenWidth, screenHeight * kScreenAspect);
+    const float aspect = wide_ ? kScreenAspect : 4.0f / 3.0f;
+    const float width = std::min(screenWidth, screenHeight * aspect);
     area.width = crop ? std::round(width * float(area.w) / float(grid.w)) : width;
-    area.height = std::min(screenHeight, screenWidth / kScreenAspect);
+    area.height = std::min(screenHeight, screenWidth / aspect);
     area.left = (screenWidth - area.width) * 0.5f;
     area.top = (screenHeight - area.height) * 0.5f;
     return area;
@@ -216,12 +217,18 @@ void Renderer::draw_picture(Slot& s, const PresentArea& area, bool crt) {
 }
 
 bool Renderer::on_present(const Event& ev) {
+    const bool ok = show_frame(ev);
+    if (ev.wide != wide_) set_wide(ev.wide);  // the menu changed it: from the next frame on
+    return ok;
+}
+
+bool Renderer::show_frame(const Event& ev) {
     if (frameActive_) smooth_scene();  // a scene without anything flat on it
     const bool movie = scene_.movie;
     const bool blackSides = finish_scene();
     const bool stale = drops(ev);
     const bool drain = !ev.omit_swap && !movie && !menu_state().open.load() && swapDrain_.skip();
-    if (stale || drain) {
+    if ((stale || drain) && !ev.keep_picture) {
         // A stale frame: do its EFB work, copies included, but neither draw it
         // to the screen nor wait for the display.
         flush_list();
@@ -231,7 +238,7 @@ bool Renderer::on_present(const Event& ev) {
         return true;
     }
     if (!begin_frame()) return false;
-    if (!reserve(1024, 0)) return true;
+    if (!reserve(8192, 0)) return true;
     Slot& s = slots_[curSlot_];
     const PresentArea area = present_area(ev, blackSides);
 
@@ -253,10 +260,15 @@ bool Renderer::on_present(const Event& ev) {
         return false;
     }
     swapImage_ = image;
-    const int crt = menu_state().crt.load(std::memory_order_relaxed);
-    draw_picture(s, area, crt != 0);
+    const bool crt = menu_state().crt.load(std::memory_order_relaxed) != 0;
+    if (ev.keep_picture) {
+        draw_picture(s, area, true);
+        draw_overlays(s.cb);
+        keep_picture(s.cb);
+    }
+    draw_picture(s, area, crt);
     draw_overlays(s.cb);
-    if (crt) draw_crt(s.cb, crt);
+    if (crt) draw_crt(s.cb, area);
     draw_menu(s.cb);
 
     // The present draw reads the EFB. Order those reads before the next list's
@@ -303,7 +315,8 @@ void Renderer::update_forecast(float alpha) {
             forecastHeight_ = height_;
             forecastDirty_ = true;
         }
-        const float top = hudTop_ * height_ / 448.f + 11.f * height_ / 720.f;
+        const float gap = 11.f * height_ / 720.f;
+        const float top = hudBelow_ ? float(height_) - float(forecastSize_.h) - 2.f * gap : hudTop_ * height_ / 448.f + gap;
         forecastY_ = uint32_t(std::max(0L, std::lround(top)));
     }
     forecastOn_ = show;

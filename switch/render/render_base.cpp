@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The base between chapters and its menus. They are 4:3: a picture of the room
-// with panels over it. Here the picture is enlarged until it fills the screen
-// (top and bottom are cut off) and the panels move to the side they are on.
+// The base between chapters and its menus. They are 4:3: a picture of the room with
+// panels over it. Here the picture is enlarged until it fills the screen (top and
+// bottom are cut off) and the panels move to the side they are on. The preparations
+// before a battle use the same menus, with the darkened map behind them.
 #include <algorithm>
 #include <cmath>
 
@@ -23,6 +24,7 @@ bool contains(const GuestBox& area, const GuestBox& box) {
 
 // Called for every draw, also for those that turn out to be invisible.
 void Renderer::watch_flat_quad(const DrawCall& d) {
+    if (!wide_) return;
     constexpr uint32_t kDepthTested = 0x17;
     if (d.map || d.st.z_mode != kDepthTested) scene_.figurePass = false;
     if (!d.flat() || d.input_vertices() != 4 || !(d.st.viewport[2] > 1)) return;
@@ -34,6 +36,11 @@ void Renderer::watch_flat_quad(const DrawCall& d) {
         // The bar at the bottom with the names of the buttons.
         if (spans(box, kNarrowLeft, kNarrowRight) && near(box.top, 416, 1) && near(box.bottom, kGuestHeight, 1))
             scene_.buttonBar = true;
+        // The preparations: first the map is darkened, then come the menus, then a bar in strips.
+        if (scene_.mapDraws >= 32 && box.right > 630.f && box.left < 1.f) {
+            if (near(box.bottom, 448, 1) && near(box.top, 0, 1) && near(color[3], .5f, .02f) && !color[0]) scene_.shade = true;
+            if (near(box.bottom, 448, 1) && near(box.top, 432, 1)) scene_.mapBar = true;
+        }
         if (box.left > 4.f || box.right < 600.f || box.top > 4.f || box.bottom < 440.f) return;
         // An invisible one clears the alpha channel for the figure of a unit, drawn next. Its outline is made from it.
         if (color[3] <= kVisible) scene_.figurePass = true;
@@ -65,6 +72,9 @@ const Renderer::SideWindow* Renderer::base_window(const DrawCall& d, const Guest
     // Panels overlap. What lies completely inside belongs to the smallest one; the margins,
     // where frames and arrows are, come second, and there the last one. A few parts are drawn
     // before their panel, some even before the room, nearer to the viewer: use the frame before.
+    // A hand belongs to what its finger points at.
+    const float finger = box.top + box.height() * .4f;
+    const GuestBox inside = hand ? GuestBox{box.right - 3.f, box.right - 2.f, finger, finger + 1.f} : box;
     const SideWindow *smallest = nullptr, *margin = nullptr;
     const auto search = [&](const SideWindow* windows, uint32_t count) {
         for (uint32_t i = count; i-- > 0;) {
@@ -73,7 +83,7 @@ const Renderer::SideWindow* Renderer::base_window(const DrawCall& d, const Guest
             const bool cut = d.left > 0 || d.right < 607;
             if (cut && (d.left < w.area.left - 4.f || d.right > w.area.right + 4.f)) continue;
             const auto size = [](const GuestBox& b) { return b.width() * b.height(); };
-            if (contains(w.panel, box) && (!smallest || size(w.panel) < size(smallest->panel))) smallest = &w;
+            if (contains(w.panel, inside) && (!smallest || size(w.panel) < size(smallest->panel))) smallest = &w;
             // The pointing hand hangs over the left edge of its panel.
             const bool pointing = hand && box.right > w.left - 12.f && box.left < w.left + 12.f &&
                                   box.top >= w.area.top - 20.f && box.bottom <= w.area.bottom + 24.f;
@@ -161,7 +171,10 @@ void Renderer::place_base_quad(DrawCall& d, SpriteBatch& batch, const GxVertex* 
     if (window) cell.shift = window->shift;
     if (hand) scene_.handShift = cell.shift;
     if (!panel) return;
-    if (!window) {
+    // On the map behind "Begin now?": the terrain, at the edge already, and a unit's window beside the unit.
+    if (is(kGxRgb5a3, 144, 48) || is(kGxCmpr, 240, 88)) {
+        cell.shift = 0;
+    } else if (!window) {
         const float middle = box.middle();
         cell.shift = near(middle, kGuestCentre, 36) ? 0.f : middle < kGuestCentre ? -kSide : kSide;
     }

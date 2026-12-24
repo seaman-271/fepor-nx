@@ -26,7 +26,9 @@ later chapters may still have bugs I haven't seen.
 
 - Hit, damage and crit stay on screen during a fight, with a red x2 for a unit that attacks twice. This
   works with battle animations on or off, and can be turned off.
-- L shows the range of every enemy on the map. The darker the red, the more enemies can reach that tile.
+- L shows the range of every enemy on the map, in the same style as the game's own enemy range. It stays
+  on during the enemy's turn. Enemies you mark with A show in a darker red.
+- Six save states with preview pictures, separate from the normal saves
 - Saves are `.gci` files, so you can move them to and from Dolphin. There are six memory cards to switch
   between.
 - Buttons can be remapped, and the C-stick inverted
@@ -51,6 +53,9 @@ move out toward the sides of the screen instead:
 Conversations in front of a painted background are still 4:3. The sides can show stone borders made from
 the game's own artwork, or stay black.
 
+If you'd rather play in 4:3, set Picture to 4:3 in the Display tab. That turns off all of the above. It
+changes when you restart the game or press L + R + Plus.
+
 ## Graphics
 
 - 720p in handheld and 1080p in the dock. There's a setting for 1080p in handheld too, which is
@@ -61,8 +66,8 @@ the game's own artwork, or stay black.
   (sharp pixels) or bilinear (softer).
 - Anisotropic filtering keeps the ground sharp at a distance: off, 2x, 4x (the default), 8x or 16x.
 - SMAA smooths jagged edges on maps and in battles. It's off by default because it takes GPU time.
-- CRT filter: scanlines, or a curved tube with phosphor stripes. Off by default.
-- Spell effects can run at 60 FPS instead of 30.
+- CRT filter: scanlines and soft dark edges. Off by default.
+- The original drops to 30 FPS for the big spells. The port blends frames in between to show them at 60.
 
 All of this is in the settings menu. Hold Minus to open it, or change it to a single press in the
 System tab.
@@ -144,10 +149,11 @@ it sees `main.dol` after the 16:9 code was applied.
 Useful `make` settings: `LLVMGOLD=/path/to/LLVMgold.so`, `CLANG_BIN=clang-20`, `ICON=my-icon.jpg`
 (256x256 JPEG), `LTO=0`.
 
-### Optional: profile-guided build
+### Optional: your own speed profile
 
-My own builds use a Clang profile. The default build doesn't, so it may run a bit slower. To make a
-profile (needs CMake and `llvm-profdata`) and rebuild:
+`switch/fepor.profdata` is a Clang profile. It says how often each function and branch runs, and every
+build uses it (`PGO=0` turns it off). It has no game code in it. It needs Clang 18 or newer. To record
+your own (needs CMake and `llvm-profdata`) and rebuild:
 
 ```bash
 PGO_ISO=/path/to/game.iso tools/pgo_train.sh
@@ -166,6 +172,7 @@ own script and `PGO_CARD` to a folder with a copy of your save.
 | `switch/runtime/` | GameCube hardware, threads, sound, saves, graphics commands; PC test programs in `host/` |
 | `switch/render/` | deko3d renderer, shaders, settings menu, input, audio output |
 | `switch/port_edits.txt` | the port's own changes to the generated C++ (applied by `tools/port_edits.py`) |
+| `switch/fepor.profdata` | the speed profile for the compiler |
 | `tools/` | disc preparation, code generation, shader and profile tools |
 | `web/` | the web installer: the same build in a browser |
 

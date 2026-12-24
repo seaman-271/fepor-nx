@@ -26,6 +26,18 @@ DkImageLayout image_layout(DkDevice device, const ImageSpec& spec) {
 
 }  // namespace
 
+DkMemBlock create_block(DkDevice device, uint32_t bytes, uint32_t flags) {
+    DkMemBlockMaker maker;
+    dkMemBlockMakerDefaults(&maker, device, bytes);
+    maker.flags = flags;
+    return dkMemBlockCreate(&maker);
+}
+
+void destroy_block(DkMemBlock& block) {
+    if (block) dkMemBlockDestroy(block);
+    block = nullptr;
+}
+
 uint32_t image_pool_size(DkDevice device, const ImageSpec* specs, uint32_t count) {
     uint64_t used = 0;
     for (uint32_t i = 0; i < count; i++) {

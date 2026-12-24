@@ -45,6 +45,10 @@ for (let i = 0; i < given.length; i++) {
   } else if (/\.(c|cpp)$/.test(arg)) {
     addTree(dirname(resolve(arg)), { deep: false });
     args.push(resolve(arg));
+  } else if (arg.startsWith('-fprofile-use=')) {
+    const path = resolve(arg.slice(14));
+    files.set(path, new Uint8Array(readFileSync(path)));
+    args.push(`-fprofile-use=${path}`);
   } else {
     args.push(arg);
   }

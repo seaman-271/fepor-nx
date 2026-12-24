@@ -44,7 +44,7 @@ try {
   const gen = join(work, 'gen');
   mkdirSync(gen);
   writeFileSync(join(gen, 'unit_0000.cpp'), '');
-  const make = (...args) => command('make', [`GEN_DIR=${gen}`, 'PGO=0', 'LTO=1', ...args], { cwd, env: childEnv });
+  const make = (...args) => command('make', [`GEN_DIR=${gen}`, 'PGO=1', 'PGO_PROFILE=fepor.profdata', 'LTO=1', ...args], { cwd, env: childEnv });
 
   // 1. Every object without game code, as listed by the Makefile.
   const objects = make('--no-print-directory', '--eval', 'kit-objects: ; @echo $(filter-out $(GEN_OBJ) $(NXTHP_OBJ),$(GAME_OBJS))', 'kit-objects')
@@ -56,8 +56,9 @@ try {
 
   // 2. The flags of the game units, with the paths they have in the browser.
   const line = make('-n', 'build/gen/unit_0000.o').split('\n').find((l) => l.includes('unit_0000.cpp'));
-  const generic = line.trim().split(/\s+/).slice(1).filter((a) => !/^(-I.*|-c|-o|-MMD|-MP|.*unit_0000\.(cpp|o))$/.test(a));
-  if (!generic.includes('-flto=thin')) throw new Error(`unexpected compile line: ${line}`);
+  const generic = line.trim().split(/\s+/).slice(1).filter((a) => !/^(-I.*|-c|-o|-MMD|-MP|.*unit_0000\.(cpp|o))$/.test(a))
+    .map((a) => a.replace(/^-fprofile-use=.*/, '-fprofile-use=/fepor.profdata'));
+  if (!generic.includes('-flto=thin') || !generic.includes('-fprofile-use=/fepor.profdata')) throw new Error(`unexpected compile line: ${line}`);
   const wrapper = readFileSync(join(root, 'tools/switch-clang'), 'utf8');
   const target = /exec "\$CLANG_BIN" ([\s\S]*?)"\$@"/.exec(wrapper)[1].replace(/\\\n/g, ' ').replace(/-isystem "[^"]*"/g, '')
     .trim().split(/\s+/);
@@ -69,7 +70,7 @@ try {
 
   // 3. The headers those units use: what ppc.h, dispatch.h and the port's own edits include.
   const editText = readFileSync(join(root, 'switch/port_edits.txt'), 'utf8');
-  const probe = ['#include "fepor/ppc.h"', '#include "fepor/dispatch.h"',
+  const probe = ['#include "fepor/ppc.h"', '#include "fepor/dispatch.h"', '#include "fepor/port_hooks.h"',
     ...editText.split('\n').filter((l) => /^\|\s*#\s*include/.test(l)).map((l) => l.slice(1))];
   writeFileSync(join(work, 'probe.cpp'), `${[...new Set(probe)].join('\n')}\n`);
   const dependencies = command(join(root, 'tools/switch-clang'), ['-M', '-Iinclude', join(work, 'probe.cpp')], { cwd, env: childEnv });
@@ -125,6 +126,7 @@ try {
 
   add('/fepor-nx.nacp', join(cwd, 'fepor-nx.nacp'));
   add('/icon.jpg', join(cwd, 'icon.jpg'));
+  add('/fepor.profdata', join(cwd, 'fepor.profdata'));
   files.set('/port_edits.txt', Buffer.from(editText));
 
   const gecko = JSON.parse(command('python3', ['-c', `
@@ -140,7 +142,8 @@ print(json.dumps([[0x80000000 | int(a, 16) & 0xFFFFFF, v] for a, v in lines] + [
   files.set('/info.json', Buffer.from(JSON.stringify({
     objects: names,
     compile,
-    backend: [...target.filter((a) => !a.startsWith('-std')), ...generic.filter((a) => a !== '-flto=thin')],
+    backend: [...target.filter((a) => !a.startsWith('-std')), ...generic.filter((a, i) => a !== '-flto=thin'
+      && !/^-W?(no-)?(fprofile-|profile-)|^-static-func/.test(a) && !(a === '-mllvm' && generic[i + 1].startsWith('-static-func')))],
     gecko,
     link: {
       before: ['-m', 'aarch64elf', '-T', lib('switch.ld'), '-pie', '--no-dynamic-linker', '--gc-sections', '-z', 'text', '-z', 'now',

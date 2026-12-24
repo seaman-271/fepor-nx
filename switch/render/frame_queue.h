@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "fepor/rt.h"
+#include "fepor/state.h"
 
 namespace fepor::rt {
 
@@ -70,7 +71,7 @@ struct TexSnap {
     }
 };
 
-enum class EventKind : uint8_t { Draw, Copy, Clear, Present, Finish };
+enum class EventKind : uint8_t { Draw, Copy, Clear, Present, Finish, SaveShot, LoadShot };
 
 struct Event {
     std::shared_ptr<const MapPacket> map;
@@ -89,6 +90,8 @@ struct Event {
     // Copy (EFB -> texture). id is also used by later Draw items.
     int64_t copy_id = 0;
     bool half_rate = false;  // Present: the game waits for every second refresh (big spells)
+    bool wide = true;       // Present: the game's layout, 16:9 or 4:3
+    bool keep_picture = false;  // Present: a save state wants it
     bool omit_swap = false;  // still execute all rendering and copy commands
     // Copy, Clear and Present rectangle
     uint32_t x = 0, y = 0, w = 0, h = 0;
@@ -98,18 +101,28 @@ struct Event {
     bool clear_color = false, clear_depth = false;
     uint8_t rgba[4] = {0, 0, 0, 0};
     uint32_t z = 0;
+    // SaveShot, LoadShot: the pictures of a save state
+    std::shared_ptr<StateShot> shot;
 };
 
 // One queue per run. Producers push; the renderer (one thread) pops.
 class FrameQueue {
 public:
-    FrameQueue() { free_.reserve(kMaxPending); }
+    FrameQueue() {
+        free_.reserve(kMaxPending);
+        spare_.reserve(kMaxPending);
+    }
     // Guest thread: add an event, blocking while too many are pending.
     void push(Event&& ev);
-    // Guest thread: push a draw event and hand the decoded vertex vector to the
-    // queue in one lock; `verts` receives a recycled buffer (same capacity, empty)
-    // for the next decode, or an empty vector when the free list is empty.
-    void push_draw(Event&& ev, std::vector<GxVertex>& verts);
+    // GX worker: draws go to the renderer in groups. A lock for every single one made
+    // the two threads wait for each other whenever the renderer kept pace, and each
+    // of these waits is a system call: scenes with 1800 draws took three times as long.
+    Event& next_draw() { return group_[grouped_]; }
+    // Add next_draw(), with its decoded vertices, to the group; `verts` receives a
+    // recycled buffer (empty) for the next decode.
+    void push_draw(std::vector<GxVertex>& verts);
+    // Hand over what has been collected. push() does this too.
+    void flush();
     // Renderer thread: give processed events back (their vertex buffers are reused).
     void recycle(std::vector<Event>& evs);
     // Renderer thread: move all pending events into `out`. Returns true when at least one was moved.
@@ -129,10 +142,19 @@ public:
     void bump_efb_epoch() { efb_epoch_.fetch_add(1, std::memory_order_release); }
 
 private:
-    mutable std::mutex mu_;
+    static constexpr size_t kGroup = 64;
+    void publish(std::unique_lock<std::mutex>& lk);
+
+    // The GX worker's own. A draw never waits here while the worker is idle.
+    Event group_[kGroup];
+    size_t grouped_ = 0;
+    std::vector<std::vector<GxVertex>> spare_;  // recycled vertex buffers
+
+    alignas(64) mutable std::mutex mu_;
     size_t queued_presents_ = 0;  // protected by mu_
     unsigned consecutive_omitted_ = 0;
     bool sleeping_ = false;  // guarded by mu_, one render consumer
+    bool full_ = false;      // guarded by mu_: the GX worker waits for space
     std::condition_variable cv_;
     std::condition_variable space_cv_;
     // More than two battle frames of ~1600 draws. While the renderer waits for a

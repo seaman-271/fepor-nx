@@ -5,6 +5,7 @@
 #pragma once
 
 #include <atomic>
+#include <ctime>
 #include <mutex>
 #include <string>
 
@@ -36,5 +37,8 @@ private:
 };
 
 SaveCards& save_cards();
+
+/// UTC seconds in the time zone of the console.
+std::time_t local_time(std::time_t t);
 
 }  // namespace fepor_nx

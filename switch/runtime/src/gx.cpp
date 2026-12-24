@@ -6,6 +6,7 @@
 // render-state snapshot. Texture decode and TEV evaluation are in render.cpp
 // (the software renderer sink used by the PC harness).
 #include "fepor/rt.h"
+#include "fepor/state_io.h"
 
 #include <algorithm>
 #include <cmath>
@@ -2013,9 +2014,8 @@ struct Gx::Impl {
     // Pack one draw for map.vert. False when the shader cannot draw it.
     template <bool indexed, bool color, bool wide, unsigned uvs>
     bool mapDraw(const VertexFormat& real, const DrawPlan& plan, const uint8_t* ram, const uint8_t* indices,
-                 size_t count, uint64_t repeats) {
+                 size_t count) {
         constexpr size_t size = (indexed ? 1 : 0) + 4 + (color ? 2 : 0) + 2 * uvs;
-        constexpr unsigned uvAt = color ? 6 : 4;
         const unsigned gens = draw.state.nuv;
         if (!count || count > MapPacket::limit || !ram || !dec.perspective || dec.num_tex < gens || gens > 5)
             return false;
@@ -2037,63 +2037,56 @@ struct Gx::Impl {
         const unsigned maxIds = gens <= 1 ? 3 : gens <= 3 ? 2 : 1;
         unsigned ids[3] = {unsigned(cp.mat_idx_a & 63), 0, 0};
         unsigned used = indexed ? 0 : 1;
-        // Local copies; the byte stores into the packet may alias cp, so
-        // the compiler otherwise reloads them for every attribute of every vertex.
-        uint32_t abase[6], astride[6];
-        for (unsigned k = 0; k < 6; ++k) {
-            abase[k] = cp.array_base[k];
-            astride[k] = cp.array_stride[k];
+        // Local copies; the stores into the packet may alias cp.
+        constexpr unsigned kArrays = 2 + (color ? 1 : 0) + uvs;
+        constexpr unsigned kUv = color ? 3 : 2;
+        uint64_t abase[kArrays], astride[kArrays];
+        for (unsigned k = 0; k < kArrays; ++k) {
+            const unsigned array = k < 2 ? k : color && k == 2 ? 2 : 4 + k - kUv;
+            abase[k] = cp.array_base[array];
+            astride[k] = cp.array_stride[array];
         }
-        // The attributes lie scattered in main memory. Ask for those of a later vertex
-        // now, so that several fetches overlap instead of waiting for each in turn.
-        constexpr size_t ahead = 6;
-        auto fetch = [&](const uint8_t* at) {
-            if constexpr (indexed) ++at;
-            auto one = [&](unsigned array, unsigned off) {
-                __builtin_prefetch(ram +
-                                   ((abase[array] + uint64_t(load_be16(at + off)) * astride[array]) & 0x01FFFFFFu));
-            };
-            one(0, 0);
-            one(1, 2);
-            if constexpr (color) one(2, 4);
-            if constexpr (uvs >= 1) one(4, uvAt);
-            if constexpr (uvs >= 2) one(5, uvAt + 2);
-        };
-        for (size_t i = 0; i < ahead && i < count; ++i) fetch(indices + i * size);
-        for (size_t i = 0; i < count; ++i, indices += size, repeats >>= 1) {
-            if (i + ahead < count && !((repeats >> ahead) & 1)) fetch(indices + ahead * size);
-            auto* v = p.bytes[i];
-            if (repeats & 1) {
-                std::memcpy(v, p.bytes[i - 1], sizeof p.bytes[i]);
-                continue;
+        // The attributes lie scattered in main memory. Work out where, some vertices at a
+        // time, and ask for them, so that several fetches overlap; then put them together.
+        // Vertices repeated by collect() are not worth a branch here.
+        constexpr size_t kBlock = 16;
+        for (size_t first = 0; first < count; first += kBlock) {
+            const size_t n = std::min(kBlock, count - first);
+            uint64_t at[kBlock][kArrays], last = 0;
+            uint32_t pair[kBlock];
+            for (size_t i = 0; i < n; ++i, indices += size) {
+                if constexpr (indexed) {
+                    const unsigned mi = indices[0] & 63;
+                    unsigned id = 0;
+                    while (id < used && ids[id] != mi) ++id;
+                    if (id == maxIds) return false;
+                    if (id == used) ids[used++] = mi;
+                    pair[i] = gens > 1 && id ? 2 : id;
+                }
+                for (unsigned k = 0; k < kArrays; ++k) {
+                    const uint64_t a = abase[k] + uint64_t(load_be16(indices + (indexed ? 1 : 0) + 2 * k)) * astride[k];
+                    at[i][k] = a;
+                    last = std::max(last, a);
+                    __builtin_prefetch(ram + (a & 0x01FFFFFFu));
+                }
             }
-            unsigned id = 0;
-            if constexpr (indexed) {
-                unsigned mi = indices[0] & 63;
-                while (id < used && ids[id] != mi) ++id;
-                if (id == maxIds) return false;
-                if (id == used) ids[used++] = mi;
-            }
-            const auto* attrs = indices + (indexed ? 1 : 0);
-            auto copy = [&](unsigned array, unsigned off, unsigned dest, unsigned len) {
-                const uint64_t addr = abase[array] + uint64_t(load_be16(attrs + off)) * astride[array];
-                if (addr + len > kRamLimit) return false;
-                std::memcpy(v + dest, ram + addr, len);
-                return true;
-            };
-            if (!copy(0, 0, 0, 6) || !copy(1, 2, 6, wide ? 6 : 3)) return false;
-            std::memset(v + 12, 0, 12);
-            if constexpr (color)
-                if (!copy(2, 4, 12, 4)) return false;
-            if constexpr (uvs >= 1)
-                if (!copy(4, uvAt, 16, 4)) return false;
-            if constexpr (uvs >= 2)
-                if (!copy(5, uvAt + 2, 20, 4)) return false;
-            // A signed 16-bit normal occupies all bytes 6..11. Only
-            // indexed 8-bit normals need the palette selector in byte 9.
-            if constexpr (!wide) {
-                v[9] = uint8_t(gens > 1 && id ? 2 : id);
-                v[10] = v[11] = 0;
+            if (last + 8 > kRamLimit) return false;  // eight bytes are read below, whatever the size
+            for (size_t i = 0; i < n; ++i) {
+                const auto word = [&](unsigned k) {
+                    uint64_t w;
+                    std::memcpy(&w, ram + at[i][k], 8);
+                    return w;
+                };
+                // Bytes 0-5 position, 6-8 normal (6-11 with 16-bit components), 9 matrix pair,
+                // 12-15 colour, 16-23 coordinates.
+                const uint64_t normal = word(1);
+                uint64_t out[3] = {(word(0) & 0xFFFFFFFFFFFFull) | normal << 48,
+                                   normal >> 16 & (wide ? 0xFFFFFFFFull : 0xFFull), 0};
+                if constexpr (indexed) out[1] |= uint64_t(pair[i]) << 8;
+                if constexpr (color) out[1] |= word(2) << 32;
+                if constexpr (uvs == 1) out[2] = word(kUv) & 0xFFFFFFFFull;
+                if constexpr (uvs == 2) out[2] = (word(kUv) & 0xFFFFFFFFull) | word(kUv + 1) << 32;
+                std::memcpy(p.bytes[first + i], out, sizeof out);
             }
         }
         auto& u = p.u;
@@ -2155,12 +2148,12 @@ struct Gx::Impl {
     }
 
     bool mapDraw(const MapShape& shape, const VertexFormat& f, const DrawPlan& plan, const uint8_t* ram,
-                 const uint8_t* indices, size_t count, uint64_t repeats) {
+                 const uint8_t* indices, size_t count) {
         if (!shape.ok) return false;
         const auto with_uvs = [&]<bool indexed, bool color, bool wide>() {
-            if (shape.uvs == 2) return mapDraw<indexed, color, wide, 2>(f, plan, ram, indices, count, repeats);
-            if (shape.uvs == 1) return mapDraw<indexed, color, wide, 1>(f, plan, ram, indices, count, repeats);
-            return mapDraw<indexed, color, wide, 0>(f, plan, ram, indices, count, repeats);
+            if (shape.uvs == 2) return mapDraw<indexed, color, wide, 2>(f, plan, ram, indices, count);
+            if (shape.uvs == 1) return mapDraw<indexed, color, wide, 1>(f, plan, ram, indices, count);
+            return mapDraw<indexed, color, wide, 0>(f, plan, ram, indices, count);
         };
         const auto with_color = [&]<bool indexed, bool wide>() {
             return shape.color ? with_uvs.template operator()<indexed, true, wide>()
@@ -2286,6 +2279,70 @@ struct DrawBatch {
         }
     }
 };
+
+// The grid of a map is thousands of short line strips, and every snowflake is a draw of one
+// point. Put neighbouring ones together, strips as separate lines, under the same rules as
+// DrawBatch.
+struct LineBatch {
+    static constexpr size_t kMost = 512;  // vertices; a point will need four
+    std::vector<uint8_t> bytes;
+    size_t strips = 0, original = 0, vertices = 0, consumed = 0;
+    bool collect(const uint8_t* d, size_t avail, size_t stride, bool points) {
+        strips = original = vertices = consumed = 0;
+        const size_t most = points ? kMost / 4 : kMost;
+        bytes.resize(most * stride);
+        while (avail - consumed >= 3 && d[consumed] == d[0]) {
+            const uint8_t* strip = d + consumed;
+            const size_t n = be16(strip + 1), lines = n > 1 ? n - 1 : 0;
+            if (3 + n * stride > avail - consumed || vertices + (points ? n : 2 * lines) > most) break;
+            if (points) {
+                std::memcpy(bytes.data() + vertices * stride, strip + 3, n * stride);
+                vertices += n;
+            } else {
+                for (size_t i = 0; i < lines; ++i, vertices += 2)
+                    std::memcpy(bytes.data() + vertices * stride, strip + 3 + i * stride, 2 * stride);
+            }
+            original += n;
+            consumed += 3 + n * stride;
+            ++strips;
+        }
+        return strips > 1;
+    }
+};
+
+// A point is a square of up to 42 pixels around its place, and its texture coordinates grow
+// by a set amount towards the right and the bottom (libogc: GX_SetPointSize,
+// GX_EnableTexOffsets). Snowflakes are drawn like this. Points out of view are left out.
+void points_to_quads(const Gx::Impl& s, GxDrawCall& draw) {
+    constexpr float kOffsets[8] = {0.f, 1 / 16.f, 1 / 8.f, 1 / 4.f, 1 / 2.f, 1.f, 1.f, 1.f};
+    const uint32_t sizes = s.bp.regs[0x22];
+    const float size = float(sizes >> 8 & 255) / 6.f, offset = kOffsets[sizes >> 19 & 7];
+    const GxRenderState& st = draw.state;
+    const float width = std::fabs(st.viewport[2]), height = std::fabs(st.viewport[3]);
+    if (size <= 1.f || !(width > 0.f) || !(height > 0.f)) return;
+    // A 16:9 picture is as wide as a 4:3 one here; what is square in the world stays square.
+    const float shape = std::fabs(s.dec.proj[0][0] * width / (s.dec.proj[1][1] * height));
+    const float right = size * std::min(shape, 1.f) / width, up = size / height;
+    static std::vector<GxVertex> quads;  // the decoder is one thread
+    quads.clear();
+    for (const GxVertex& point : draw.vertices) {
+        const float w = point.pos[3], x = right * w, y = up * w;
+        if (!(w > 0.f) || std::fabs(point.pos[0]) > w + x || std::fabs(point.pos[1]) > w + y) continue;
+        for (const unsigned corner : {0u, 1u, 3u, 2u}) {
+            const bool atRight = corner & 1, atBottom = corner & 2;
+            GxVertex& v = quads.emplace_back(point);
+            v.pos[0] += atRight ? x : -x;
+            v.pos[1] += atBottom ? -y : y;
+            for (unsigned n = 0; n < st.nuv && n < 8; ++n) {
+                if (!(s.bp.regs[0x30 + 2 * n] >> 19 & 1)) continue;
+                if (atRight) v.uv[n][0] += offset * v.uv[n][2];
+                if (atBottom) v.uv[n][1] += offset * v.uv[n][2];
+            }
+        }
+    }
+    draw.vertices.swap(quads);
+    draw.prim = GxPrim::Quads;
+}
 
 // Run one command at d[0..avail). Returns bytes consumed, or kNeedMore when the
 // command continues past the data present (a burst boundary or a truncated list).
@@ -2432,15 +2489,27 @@ ptrdiff_t exec(Gx::Impl& s, GxStats& stats, const uint8_t* d, size_t avail, cons
             DrawBatch batch;
             const bool batching = gpuMapEnabled.load(std::memory_order_relaxed);
             if (batching) batch.collect(d, avail, size, prim, count);
-            const bool merged = batch.groups > 1;
-            const size_t submitted = merged ? batch.vertices : count;
+            bool merged = batch.groups > 1;
+            size_t submitted = merged ? batch.vertices : count;
             const uint8_t* indices = merged ? batch.bytes : d + 3;
+            static LineBatch lines;  // the decoder is one thread
+            const bool points = prim == GxPrim::Points;
+            if (batching && (points || prim == GxPrim::LineStrip) && draw.state.perspective &&
+                lines.collect(d, avail, size, points)) {
+                merged = true;
+                if (!points) draw.prim = GxPrim::Lines;
+                submitted = lines.vertices;
+                indices = lines.bytes.data();
+                batch.groups = lines.strips;
+                batch.original = lines.original;
+                batch.consumed = lines.consumed;
+            }
             unsigned path = 0;
             auto decode = [&]<unsigned M>() {
                 decode_vertices<M>(path, fc.f, fc.layout, fc.plan, s.cp, s.xf, s.dec, ram, indices, submitted * size,
                                    submitted, size, draw.state.nuv, draw.vertices, batch.repeats);
             };
-            if (batching && s.mapDraw(fc.shape, fc.f, fc.plan, ram, indices, submitted, batch.repeats)) {
+            if (batching && s.mapDraw(fc.shape, fc.f, fc.plan, ram, indices, submitted)) {
                 path = 31;  // distinct from the CPU decoders 3..18
             } else {
                 const bool common = fc.b == 0xc82412e7 && fc.c == 0x04824120;
@@ -2455,6 +2524,7 @@ ptrdiff_t exec(Gx::Impl& s, GxStats& stats, const uint8_t* d, size_t avail, cons
                     }(std::make_integer_sequence<unsigned, std::size(mapFormats) - 1>());
                 if (!path) decode.template operator()<0>();
             }
+            if (draw.prim == GxPrim::Points && !draw.map) points_to_quads(s, draw);
             if (__builtin_expect(draw.state.wide2d && submitted <= 16, 0)) {
                 if (draw.state.used_tex) cover_wide_picture(draw);
                 else if (submitted == 4) widen_layer(draw);
@@ -2462,7 +2532,7 @@ ptrdiff_t exec(Gx::Impl& s, GxStats& stats, const uint8_t* d, size_t avail, cons
             stats.draws += batch.groups;
             stats.vertices += merged ? batch.original : count;
             draw.tlut_serial = s.tlut_serial;
-            if (sink) sink->on_draw(draw, ram, s.tluts);
+            if (sink && (draw.map || !draw.vertices.empty())) sink->on_draw(draw, ram, s.tluts);
             s.verts.swap(draw.vertices);
             if (merged) return (ptrdiff_t)batch.consumed;
         }
@@ -2483,8 +2553,41 @@ ptrdiff_t exec(Gx::Impl& s, GxStats& stats, const uint8_t* d, size_t avail, cons
 
 }  // namespace
 
-Gx::Gx() : impl_(new Impl()) {}
-Gx::~Gx() = default;
+// The sink and the renderer tell states and palettes apart by these numbers, so a
+// new decoder (soft reset, save state) goes on counting.
+static uint32_t g_last_state = 0, g_last_tlut = 0;
+
+Gx::Gx() : impl_(new Impl()) {
+    impl_->state_serial = g_last_state;
+    impl_->tlut_serial = g_last_tlut + 1;
+}
+Gx::~Gx() {
+    g_last_state = impl_->state_serial;
+    g_last_tlut = impl_->tlut_serial;
+}
+
+void Gx::state(StateIo& io) {
+    Impl& s = *impl_;
+    io(s.cp, s.xf.regs, s.bp, s.lost, s.zero_run);
+    io.bytes(s.xf.mem.data(), s.xf.mem.size() * sizeof s.xf.mem[0]);
+    io.list(s.buf, 1u << 20);
+    uint32_t n = (uint32_t)s.tluts.size();
+    io(n);
+    if (io.saving()) {
+        for (auto& [at, data] : s.tluts) {
+            uint32_t key = at;
+            io(key);
+            io.list(data, 1u << 20);
+        }
+    } else {
+        s.tluts.clear();
+        for (uint32_t i = 0; i < n && io.ok(); i++) {
+            uint32_t key = 0;
+            io(key);
+            io.list(s.tluts[key], 1u << 20);
+        }
+    }
+}
 
 void Gx::feed(const uint8_t* data, size_t len, const uint8_t* ram, GxSink* sink) {
     stats.bytes += len;

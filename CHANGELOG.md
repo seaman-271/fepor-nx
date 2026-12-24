@@ -1,5 +1,48 @@
 # Changelog
 
+## 1.2.0
+
+To update, build again with the web installer or the build script and replace `fepor-nx.nro`. Saves and
+settings stay.
+
+Faster:
+
+- Every build now uses a speed profile: a list of which parts of the game run most, so the compiler knows
+  what to optimise. Before, only my own builds had one. It works in the web installer and in the build
+  scripts, and there is nothing to set up.
+- Maps with a lot of scenery, like the ship chapters. The game sent thousands of lines for the map grid
+  even with the grid turned off.
+- Maps with snow. Every snowflake was drawn on its own.
+- Big spells like Forblaze, and battles in general, need less work from the GPU
+- Showing the range of all enemies takes much less time per frame
+
+New:
+
+- Save states: six slots with preview pictures, in the States tab. They're separate from the memory cards.
+- 4:3 picture without any of the widescreen changes, in the Display tab. It changes when you restart the
+  game or press L + R + Plus.
+
+Changed:
+
+- The range of all enemies (L) now looks and sounds like the game's own enemy range: one shade of red with
+  an orange outline. It stays on during the enemy's turn. Enemies you mark one by one with A show in a
+  darker red on top. It can't be opened during scenes anymore.
+- The CRT filter now has plain dark scanlines and soft dark edges. The curved tube is gone.
+- Spell effects always run at 60 FPS. The option is gone.
+- Every line in the log has a time
+
+Fixed:
+
+- Items, trade and convoy in the battle preparations were broken in 16:9
+- Some place names were still in the 4:3 area
+- Snowflakes were only one pixel big
+- A line across Sephiran's face
+
+Known problems:
+
+- There can still be a short hitch when a battle starts
+- I haven't played the whole game on a Switch
+
 ## 1.1.6
 
 This covers everything since 1.1.0.

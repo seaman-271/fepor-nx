@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "ax_internal.h"
+#include "fepor/state_io.h"
 #include "fepor/rt.h"
 
 namespace fepor::rt {
@@ -397,6 +398,13 @@ void Ax::reset() {
     out_addrs.clear();
     unknown_cmds = 0;
     reset_requested = false;
+}
+
+void Ax::state(StateIo& io) {
+    Impl& s = *impl_;
+    io(s.state, s.cmd_size, s.cmdlist, s.bufs, s.compressor_pos, s.upload_mails, frames, reset_requested);
+    io.list(out_addrs, 4096);
+    if (!io.saving()) out.clear();
 }
 
 bool Ax::handle_mail(uint32_t mail, AxMem& mem, uint32_t* reply) {

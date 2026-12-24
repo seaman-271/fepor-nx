@@ -49,7 +49,8 @@ struct NativeGrid {
     int x(int v) const { return (v * w + 304) / 608; }
     int y(int v) const { return (v * h + 224) / 448; }
 };
-constexpr NativeGrid native_grid(int resolution) {
+constexpr NativeGrid native_grid(int resolution, bool wide = true) {
+    if (!wide) return resolution == 0 ? NativeGrid{640, 480} : resolution == 2 ? NativeGrid{1440, 1080} : NativeGrid{960, 720};
     return resolution == 0 ? NativeGrid{854, 480} : resolution == 2 ? NativeGrid{1920, 1080} : NativeGrid{1280, 720};
 }
 
@@ -89,6 +90,7 @@ enum class SpriteKind { Other, Face, Portrait, Glyph, Popup, Dialogue };
 // What a draw's texture and the scene allow its quads to be.
 struct SpriteHints {
     bool unitScreen = false, font = false, popup = false, dialogue = false;
+    bool wide = true;  // the picture is squeezed to 3/4 around the middle
     bool any() const { return unitScreen || font || popup || dialogue; }
 };
 
@@ -114,9 +116,9 @@ struct SpriteRect {
 private:
     bool measure(const fepor::rt::GxVertex* v, int count, const fepor::rt::GxRenderState& st,
                  const fepor::rt::GxTextureDesc& tex);
-    // Drawn at the size the wide picture gives a texture shown 1:1.
-    bool natural_size() const {
-        return std::abs(span[0] - .75f * texels[0]) < 1.25f && std::abs(span[1] - texels[1]) < 1.25f;
+    // Drawn at the size the picture gives a texture shown 1:1.
+    bool natural_size(bool wide) const {
+        return std::abs(span[0] - (wide ? .75f : 1.f) * texels[0]) < 1.25f && std::abs(span[1] - texels[1]) < 1.25f;
     }
     bool is_glyph(const fepor::rt::GxTextureDesc& tex) const;
 };

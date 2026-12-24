@@ -25,6 +25,7 @@ sd-card/
 *.raw
 *.log
 *.profdata
+!switch/fepor.profdata
 *.profraw
 
 # Web installer: made by web/tools/build_kit.mjs

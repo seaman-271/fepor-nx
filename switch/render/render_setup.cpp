@@ -14,18 +14,6 @@ void dk_debug(void*, const char* context, DkResult result, const char* message) 
     log_printf("deko3d: %s (result %d): %s\n", context ? context : "?", (int)result, message ? message : "");
 }
 
-DkMemBlock create_block(DkDevice device, uint32_t bytes, uint32_t flags) {
-    DkMemBlockMaker maker;
-    dkMemBlockMakerDefaults(&maker, device, bytes);
-    maker.flags = flags;
-    return dkMemBlockCreate(&maker);
-}
-
-void destroy_block(DkMemBlock& block) {
-    if (block) dkMemBlockDestroy(block);
-    block = nullptr;
-}
-
 // The size of a pool and the images in it come from the same specs, so they
 // cannot drift apart.
 ImageSpec copy_image_spec(uint32_t w, uint32_t h) {
@@ -165,7 +153,7 @@ bool Renderer::create_overlay_images() {
     const ImageSpec menu{DkImageFormat_RGBA8_Unorm, 0, kMenuMaxW, kMenuMaxH};
     const ImageSpec forecast{DkImageFormat_RGBA8_Unorm, 0, kForecastMaxW, kForecastMaxH};
     const ImageSpec border{DkImageFormat_RGBA8_Unorm, 0, kBorderMaxW, kBorderMaxH};
-    return overlayPool_.create(device_, 9u << 20) && overlayPool_.make(device_, border, borderImg_, borderView_) &&
+    return overlayPool_.create(device_, 12u << 20) && overlayPool_.make(device_, border, borderImg_, borderView_) &&
            overlayPool_.make(device_, menu, overlayImg_, overlayView_) &&
            overlayPool_.make(device_, forecast, forecastImg_, forecastView_);
 }
@@ -219,14 +207,21 @@ void Renderer::destroy() {
     device_ = nullptr;
 }
 
+// The images keep the size for 16:9; a 4:3 picture is in their left part.
+void Renderer::set_wide(bool wide) {
+    marks_ = {};
+    wide_ = wide;
+    efbWf_ = (640.0f * grid().w) / 608.0f;
+}
+
 void Renderer::update_efb_dims() {
     const NativeGrid grid = native_grid(resIndex_);
     // The viewport is fractional, the allocation rounds up. The visible
     // 608x448 region ends exactly on a physical pixel boundary.
     efbW_ = (640u * grid.w + 607u) / 608u;
     efbH_ = (528u * grid.h + 447u) / 448u;
-    efbWf_ = (640.0f * grid.w) / 608.0f;
     efbHf_ = (528.0f * grid.h) / 448.0f;
+    set_wide(wide_);
     copyImgW_ = efbW_;
     copyImgH_ = efbH_;
     log_printf("wide: native visible %dx%d, backing %ux%u\n", grid.w, grid.h, efbW_, efbH_);
@@ -377,6 +372,7 @@ void Renderer::destroy_swapchain() {
 }
 
 bool Renderer::resize() {
+    marks_ = {};
     if (!device_ || !gpuQueue_) return false;
     destroy_swapchain();
     const bool ok = create_swapchain();
@@ -386,6 +382,7 @@ bool Renderer::resize() {
 }
 
 bool Renderer::set_resolution(int index) {
+    marks_ = {};
     if (!device_ || !gpuQueue_) return false;
     if (index < 0 || index > 2) return false;
     if (index == resIndex_) return true;

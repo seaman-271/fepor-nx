@@ -7,7 +7,8 @@ layout(binding = 0) uniform sampler2D picture;  // the screen's pixels, in its t
 layout(std140, binding = 0) uniform CrtU
 {
     vec4 size;  // x, y: the screen in pixels, z, w: 1 / the size of the image
-    vec4 how;   // x: pixels from one scanline to the next, y: 1 with curved glass and phosphor stripes
+    vec4 how;   // x: pixels from one scanline to the next, y: 1 / the same, z: how far light spreads, w: how far the edges fade, in pixels
+    vec4 edge;  // of the picture in pixels: left, top, right, bottom
 } C;
 
 vec3 light(vec2 p)
@@ -18,29 +19,31 @@ vec3 light(vec2 p)
 
 void main()
 {
-    const bool tube = C.how.y > 0.5;
-    vec2 p = gl_FragCoord.xy;
-    float glass = 1.0;
-    if (tube) {
-        vec2 c = p / C.size.xy * 2.0 - 1.0;
-        c *= 1.0 + vec2(0.012, 0.022) * c.yx * c.yx;
-        const vec2 inside = (1.0 - abs(c)) * C.size.xy * 0.5;  // pixels to the edge of the picture
-        glass = clamp(inside.x, 0.0, 1.0) * clamp(inside.y, 0.0, 1.0);
-        glass *= 1.0 - 0.10 * dot(c * c, c * c);
-        p = (c * 0.5 + 0.5) * C.size.xy;
-    }
-    // The beam is a little wider than a pixel.
-    const float spread = tube ? C.size.y / 1080.0 : 0.0;
-    vec3 c = light(p);
-    if (tube) c = c * 0.5 + (light(p - vec2(spread, 0.0)) + light(p + vec2(spread, 0.0))) * 0.25;
+    const vec2 p = gl_FragCoord.xy;
+    const float far = C.how.z;
 
-    // Bright lines are wider than dark ones and nearly close the gap.
-    const float along = (fract((gl_FragCoord.y - 0.5) / C.how.x) * C.how.x - (C.how.x - 1.0) * 0.5) / C.how.x;
-    const vec3 gap = mix(vec3(0.62), vec3(0.30), sqrt(c));
-    c *= (1.0 - gap * smoothstep(0.12, 0.5, abs(along))) * (tube ? 1.30 : 1.18);
-    if (tube) {
-        const int stripe = int(gl_FragCoord.x) % 3;
-        c *= stripe == 0 ? vec3(1.16, 0.92, 0.92) : stripe == 1 ? vec3(0.92, 1.16, 0.92) : vec3(0.92, 0.92, 1.16);
-    }
-    outColor = vec4(sqrt(min(c, vec3(1.0))) * sqrt(glass), 1.0);
+    // The first row of pixels of every line is the gap, the others are lit. The beam leans towards the middle.
+    const float top = floor(p.y * C.how.y) * C.how.x;
+    const float row = p.y - 0.5 - top;                                 // 0: the gap
+    const float away = min(row, C.how.x - row) * C.how.y;              // from the gap, 0 to 0.5
+    const vec2 at = vec2(p.x, mix(p.y, top + 0.5 + C.how.x * 0.5, 0.3));
+    vec3 c = light(at) * 0.5 + (light(at - vec2(far * 0.35, 0.0)) + light(at + vec2(far * 0.35, 0.0))) * 0.25;
+
+    // Light that spreads in the glass: a glow around everything bright.
+    vec3 glow = light(p + vec2(far, far * 0.6)) + light(p + vec2(-far * 0.6, far)) + light(p + vec2(-far, -far * 0.6)) +
+                light(p + vec2(far * 0.6, -far));
+    glow += (light(p + vec2(far * 2.8, 0.0)) + light(p - vec2(far * 2.8, 0.0)) + light(p + vec2(0.0, far * 2.8)) +
+             light(p - vec2(0.0, far * 2.8))) * 0.6;
+    glow *= 1.0 / 6.4;
+
+    // Scanlines only take light away, a little less where the picture is bright.
+    const vec3 gap = mix(vec3(0.20), vec3(0.36), sqrt(c));
+    c *= mix(gap, vec3(1.0), smoothstep(0.0, 0.36, away));
+
+    // Towards the edges the picture loses its focus and goes dark, soonest in the corners.
+    const vec2 inside = min(p - C.edge.xy, C.edge.zw - p);
+    const vec2 dark = 1.0 - clamp(inside / vec2(C.how.w, C.how.w * 0.8) - 0.04, 0.0, 1.0);
+    const float shown = (1.0 - dark.x * dark.x) * (1.0 - dark.y * dark.y);
+    c = mix(glow * 0.8, c, shown);
+    outColor = vec4(sqrt(min(c, vec3(1.0))) * shown, 1.0);
 }

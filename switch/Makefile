@@ -39,12 +39,12 @@ export DEVKITPRO
 # LTO=1 (default): every Clang object is ThinLTO bitcode; the GNU ld link loads
 # the LLVM gold plugin (package llvm-18-linker-tools, or llvm; set LLVMGOLD if it is
 # not at a default path). LTO=0 builds plain objects without the plugin.
-# PGO_PROFILE: merged Clang profile (out/pgo/fepor.profdata from
-# tools/pgo_train.sh). If the file exists, Clang objects compile with
-# -fprofile-use (profiles come from a host run and match the AArch64 objects);
-# PGO=0 forces it off.
+# PGO_PROFILE: which functions and branches run how often, recorded on a PC. Clang
+# objects compile with it (-fprofile-use; it matches the AArch64 objects too).
+# fepor.profdata comes with the source; one of your own from tools/pgo_train.sh
+# (out/pgo/fepor.profdata) goes first. PGO=0 builds without.
 LTO         ?= 1
-PGO_PROFILE ?= ../out/pgo/fepor.profdata
+PGO_PROFILE ?= $(firstword $(wildcard ../out/pgo/fepor.profdata) fepor.profdata)
 PGO         ?= $(if $(wildcard $(PGO_PROFILE)),1,0)
 LLVMGOLD    ?= $(firstword $(wildcard /usr/lib/llvm-18/lib/LLVMgold.so /usr/lib/LLVMgold.so))
 ifeq ($(LTO),1)
@@ -55,7 +55,10 @@ ifeq ($(PGO),1)
 ifeq ($(wildcard $(PGO_PROFILE)),)
 $(error PGO=1 but profile $(PGO_PROFILE) is missing; run tools/pgo_train.sh or set PGO=0)
 endif
+# A few functions of the port itself look different to each Clang version. They are compiled
+# without the profile then, and -Wno-backend-plugin leaves out the warning about it.
 PGO_FLAGS := -fprofile-use=$(PGO_PROFILE) -Wprofile-instr-out-of-date -Wno-profile-instr-missing -Wno-profile-instr-unprofiled \
+             -Wno-backend-plugin \
              -mllvm -static-func-full-module-prefix=false
 endif
 # Profile file as a build dependency: the flag stamps below record its mtime and
@@ -135,16 +138,14 @@ SHADER_HEADER := $(BUILD)/shaders_embedded.h
 SHADER_SRC  := $(wildcard $(SHADER_DIR)/*.frag) $(wildcard $(SHADER_DIR)/*.vert) \
                $(wildcard $(SHADER_DIR)/*.glsl) $(wildcard $(SHADER_DIR)/*.txt) ../tools/embed_shaders.py
 
-RUNTIME_MODULES := native clock trace machine boot forecast enemy_range abi sched intr hle hw gx tex tev_glsl di exi card si dsp ax ai
+RUNTIME_MODULES := native clock trace machine boot forecast enemy_range state state_file interp jpeg abi sched intr hle hw gx tex tev_glsl di exi card si dsp ax ai
 GAME_RT_OBJ     := $(addprefix $(BUILD)/game/rt/,$(addsuffix .o,$(RUNTIME_MODULES)))
 GAME_RENDER_OBJ := $(addprefix $(BUILD)/game/render/,$(addsuffix .o, \
-                   render_dk render_setup render_shaders render_textures render_draw render_sprites render_present render_effects smaa_tables \
-                   render_stats sprite_layout mesh_info image_pool frame_queue audio_out input menu save_cards disc_art forecast_panel side_border render_base in_between saltynx))
+                   render_dk render_setup render_shaders render_textures render_draw render_sprites render_present render_effects render_shots smaa_tables \
+                   render_stats sprite_layout mesh_info image_pool frame_queue audio_out input menu save_cards state_slots disc_art forecast_panel side_border render_base in_between glow_run alpha_area saltynx))
 GAME_MAIN_OBJ   := $(BUILD)/game/runtime_main.o
 GAME_AOT_OBJ    := $(BUILD)/aot/fp.o $(BUILD)/aot/guest_shim.o
 NXTHP_OBJ       := thirdparty/nxthp/out/nxthp.o
-# The game build links only the original (4:3) generated code set. Calls go
-# directly to the guest functions, with no per-call widescreen wrapper branch.
 GAME_OBJS       := $(GAME_MAIN_OBJ) $(GAME_RENDER_OBJ) $(GAME_RT_OBJ) $(GEN_OBJ) $(GAME_AOT_OBJ) $(NXTHP_OBJ)
 
 $(NXTHP_OBJ):
@@ -194,7 +195,7 @@ $(GAME_TARGET).elf: $(GAME_OBJS) $(DEKO_STAMP)
 	$(CXX) $(LDFLAGS) $(LTO_LINK) -Wl,--gc-sections -Wl,-Map,$(BUILD)/$(GAME_TARGET).map $(filter-out $(DEKO_STAMP),$^) $(LIBDIRS) $(LIBS) -o $@
 
 $(GAME_TARGET).nacp: Makefile | $(BUILD)
-	$(TOOLS)/nacptool --create "Fire Emblem: Path of Radiance" "FEPoR-Switch" "1.1.6" $@
+	$(TOOLS)/nacptool --create "Fire Emblem: Path of Radiance" "FEPoR-Switch" "1.2.0" $@
 
 $(GAME_TARGET).nro: $(GAME_TARGET).elf $(GAME_TARGET).nacp $(ICON) Makefile
 	$(TOOLS)/elf2nro $< $@ --nacp=$(GAME_TARGET).nacp --icon=$(ICON)

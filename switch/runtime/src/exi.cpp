@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "fepor/rt.h"
+#include "fepor/state_io.h"
 
 namespace fepor::rt {
 
@@ -62,6 +63,11 @@ void default_sram(uint8_t (&s)[64]) {
 }
 
 }  // namespace
+
+namespace {
+std::atomic<uint64_t> g_card_used{0};
+}
+uint64_t card_last_used() { return g_card_used.load(std::memory_order_relaxed); }
 
 struct Channel {
     uint32_t csr = 0;
@@ -137,6 +143,7 @@ struct Exi::Impl {
                 channel.csr = plain | (channel.csr & CSR_W1C & ~(value & CSR_W1C));
                 const uint32_t new_cs = (channel.csr >> 7) & 7;
                 if (channel.has_card) {
+                    if (((old_cs | new_cs) & 1) != 0) g_card_used.store(profile_ns(), std::memory_order_relaxed);
                     if ((old_cs & 1) == 0 && (new_cs & 1) != 0) {
                         channel.card.set_cs(true);
                     } else if ((old_cs & 1) != 0 && (new_cs & 1) == 0) {
@@ -319,6 +326,12 @@ uint32_t Exi::read(uint32_t off, uint32_t size) { return impl_->read(off, size);
 void Exi::write(uint32_t off, uint32_t value, uint8_t* ram) { impl_->write(off, value, ram); }
 
 void Exi::insert_card(int slot, MemCard card) { impl_->insert_card(slot, std::move(card)); }
+
+void Exi::state(StateIo& io) {
+    for (Channel& c : impl_->ch) io(c.csr, c.mar, c.length, c.cr, c.data, c.has_cmd, c.cmd, c.pos);
+    // The serial numbers of the cards in the SRAM belong to the cards.
+    io(impl_->sram, impl_->rtc);
+}
 
 bool Exi::interrupt_pending() const { return impl_->interrupt_pending(); }
 

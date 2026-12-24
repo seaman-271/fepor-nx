@@ -20,6 +20,8 @@
 namespace fepor::rt {
 
 struct Machine;
+class StateIo;    // state_io.h
+struct StateShot;  // state.h
 
 // ---- constants (machine.rs)
 inline constexpr uint32_t kRamSize = 0x01800000;  // 24 MiB MEM1
@@ -212,6 +214,7 @@ public:
         (void)tluts;
     }
     virtual void on_finish() {}
+    virtual void on_idle() {}  // no more commands for now
     virtual void on_token(uint16_t token) { (void)token; }
     // EFB pixel as GXPeekZ/GXPeekARGB read it; false when there is no picture.
     virtual bool peek_efb(uint32_t x, uint32_t y, bool depth, uint32_t& out) {
@@ -220,6 +223,12 @@ public:
         (void)depth;
         (void)out;
         return false;
+    }
+    // Save states. The guest thread, with no commands left to decode. The shot is
+    // for the renderer, which has the pictures of the EFB copies.
+    virtual void state(StateIo& io, const std::shared_ptr<StateShot>& shot) {
+        (void)io;
+        (void)shot;
     }
 };
 class CountingSink final : public GxSink {
@@ -240,6 +249,7 @@ public:
     Gx(const Gx&) = delete;
     Gx& operator=(const Gx&) = delete;
     void feed(const uint8_t* data, size_t len, const uint8_t* ram, GxSink* sink);
+    void state(StateIo& io);
     GxStats stats;
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -274,6 +284,8 @@ private:
 // Load the DOL and boot environment into RAM (boot.rs); returns false with a message on error.
 bool boot_machine(Machine& m, Disc& disc, uint32_t* entry, std::string* err);
 bool reboot_machine(Machine& m, Disc& disc, uint32_t* entry, std::string* err);  // soft reset
+/// 16:9 or the original 4:3. The game follows at its next frame.
+extern std::atomic<bool> g_wide_wanted;
 /// leave out the logo screens. Call after boot_machine.
 void skip_logos(Machine& m);
 
@@ -290,6 +302,7 @@ public:
     Si& operator=(const Si&) = delete;
     void set_pad(const PadState& p);
     void retrace(uint64_t frame);
+    void state(StateIo& io);
     bool interrupt_pending() const;
     uint32_t read(uint32_t off, uint32_t size);
     void write(uint32_t off, uint32_t value, uint32_t size);
@@ -327,6 +340,8 @@ public:
 
 // Wait until every change to the memory card is in its file (exit and fatal paths).
 void card_flush();
+/// profile_ns() time of the game's last access to a memory card, 0: none yet.
+uint64_t card_last_used();
 
 // ---- EXI channels: RTC/SRAM and the memory cards (exi.rs)
 class Exi {
@@ -339,6 +354,7 @@ public:
     uint32_t read(uint32_t off, uint32_t size);
     void write(uint32_t off, uint32_t value, uint8_t* ram);
     void insert_card(int slot, MemCard card);
+    void state(StateIo& io);  // without the cards: they stay as they are
     bool interrupt_pending() const;
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -357,6 +373,8 @@ public:
     void write(uint32_t off, uint32_t value, uint8_t* ram);
     bool interrupt_pending() const;
     bool loading() const;  // guest thread: a read is still writing guest RAM
+    bool busy() const;     // guest thread: the game has not been told of the end of a read
+    void state(StateIo& io);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
@@ -374,6 +392,7 @@ public:
     Ai(const Ai&) = delete;
     Ai& operator=(const Ai&) = delete;
     uint64_t rate() const;
+    void state(StateIo& io);
     uint32_t read(uint32_t off);
     void write(uint32_t off, uint32_t value);
     struct Impl;
@@ -389,6 +408,7 @@ public:
     void tick_at(uint32_t rate, uint64_t now_ns);
     void drain_audio(const uint8_t* ram, AudioSink* sink);
     bool audio_due() const;  // an audio interrupt waits for the game
+    void state(StateIo& io);
     bool interrupt_pending() const;
     uint32_t read(uint32_t off, uint32_t size);
     void write(uint32_t off, uint32_t value, uint32_t size, uint8_t* ram);
@@ -418,6 +438,8 @@ public:
     uint32_t gx_ticket();
     bool gx_decoded(uint32_t ticket);
     bool disc_loading() const;
+    bool disc_busy() const;
+    void state(StateIo& io, const std::shared_ptr<StateShot>& shot);  // call reset() before loading
     void reset();  // power-on register state; keeps the card, controller, disc and sinks
     void insert_card(int slot, MemCard card);
     void set_language(uint8_t code);
@@ -441,6 +463,7 @@ struct Machine {
     uint32_t cpu_sprs[7] = {};
     bool dec_armed = false;
     uint64_t dec_deadline = 0;
+    uint64_t timebase_offset = 0;  // after a save state is loaded, the time base goes on from there
     Machine();
     ~Machine();
     uint64_t timebase() const;
@@ -497,6 +520,21 @@ bool sched_switch_to(int me, int other, ParkToken token);
 int sched_try_switch(int me, uint32_t target, ParkToken token);
 bool sched_spawn_and_switch(int me, ParkToken token, std::unique_ptr<fepor::Context> ctx,
                             std::function<void(fepor::Context*)> body);
+/// Save states: the guest threads that can still run, and the same threads again.
+/// False if one of them was interrupted at a point that cannot be described.
+struct SavedThread {
+    fepor::Context context;
+    uint32_t entry = 0;  // of the thread
+    uint32_t last_save = 0;
+    bool has_last_save = false, running = false, after_irq = false;
+    uint32_t parked = 0;  // its OSContext, unless it is the running one
+};
+bool sched_export(std::vector<SavedThread>& out);
+/// Replaces all threads and enters the running one. body(thread, context) runs on a new
+/// host stack once that thread gets its turn, and does not return.
+[[noreturn]] void sched_import(const std::vector<SavedThread>& threads,
+                               void (*body)(const SavedThread&, fepor::Context*));
+void sched_set_entry(uint32_t entry);  // of the current thread
 void sched_serve_boot();
 bool sched_unwinding();
 void sched_set_unwinding();
@@ -519,6 +557,8 @@ bool hle_run(fepor::HostFn f, fepor::Context* c);
 // button: the game itself then stops its sound and picture and resets, waiting
 // for a save in progress. Any thread.
 void guest_run(uint32_t entry, uint32_t (*reboot)());
+void resume_saved(const SavedThread& thread, fepor::Context* context);  // body for sched_import()
+[[noreturn]] void guest_leave_for_state();  // guest thread: give everything up and load a state (state.cpp)
 void request_soft_reset();
 void hle_dump_log();
 

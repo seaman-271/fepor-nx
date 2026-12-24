@@ -20,24 +20,36 @@
 |    r[3] = u.left;
 |    r[31] = u.flags;
 |    }
-@ unit_0002.cpp 014444f0ad3b75f4f06e2299c1512c74ca498216240cc648acdcb853c04684e6 5ce4011e963ff808a8d5f902df85f1a7cdac96b1190ee4faef1e25ccf9bdbc41
+@ unit_0002.cpp 014444f0ad3b75f4f06e2299c1512c74ca498216240cc648acdcb853c04684e6 5de70f6d749ea9793d2f4d5f0b29f1ba17452b6a45ee2e2e77acaf2e70467a2b
 + 2 1
 |#include "fepor/port_hooks.h"
 + 6181 1
-|    ::fepor::enemy_ranges_changed();
-@ unit_0004.cpp bf5406aa19c0e5c4b1c8d881ff6d24dc86fd56817d2412b3e05abbd61550cd92 e19b4f34ce8ab991d9f9ba52b956179587f029282f2c223d5b8c23f05123262a
+|    ::fepor::enemy_ranges_changed(c);
+@ unit_0004.cpp bf5406aa19c0e5c4b1c8d881ff6d24dc86fd56817d2412b3e05abbd61550cd92 38d977f139bfa5aeed94d5bd393ab4e2d75a3e1f36b364a215fe4d459dd9c1a5
 + 2 1
 |#include "fepor/port_hooks.h"
++ 7917 1
+|    if (ld8(m, (r[1] + 0x13u)) != 0) {  // the grid is off: do not send its thousands of invisible lines
++ 7923 1
+|    }
 + 16453 1
-|    ::fepor::enemy_ranges_draw(c);
+|    if (::fepor::enemy_ranges_draw(c)) return;
++ 16658 3
+|    out();
+|    if (::fepor::marked_tiles_draw(c, r[1] + 0x3cu)) { in(); goto L_8004a190; }
+|    in();
++ 16799 1
+|    L_8004a190:;
+~ 22092 36 0  | ::fepor::enemy_range_mark(m, r[31])
 @ unit_0005.cpp 0b874d1e77620a492c7d23d397acc5508484acb2a14cb11e6c126ff1f24ae684 9871c42c46975924caab913e08e91e02598c2f32b728964941cea38c55aa07e0
 ~ 21254 5 10 f_80063614_exact
-@ unit_0006.cpp e3c4a9c8a895cf4e9b847d5602f43244d4860c2dbe435a756ff29e872c9e170f 519a35a554fdcd6c1bedda91bdcb7bcc8096329a150ac8be37433ed0991d2d8b
+@ unit_0006.cpp e3c4a9c8a895cf4e9b847d5602f43244d4860c2dbe435a756ff29e872c9e170f 8b8ad44c09d8380262cae9d74e2d6135f812ced760fd7f214e9f85d81237476d
 % 6859 7061
-+ 0 63
++ 0 64
 |// Fast paths for the battle skinning loops (S16.8 data in the locked cache)
 |#include "fepor/ppc.h"
 |#include "fepor/skin_v24.h"
+|#include "fepor/port_hooks.h"
 |namespace fepor {
 |#if defined(__aarch64__) && !defined(__linux__) && !defined(__APPLE__)
 |// Keep a cold, exact path for changed quantizers, devices and RAM boundaries.
@@ -124,7 +136,7 @@
 |static FramePace g_pace;  // main guest thread only
 |
 |// Returns true when the frame must wait for the next refresh.
-|static bool frame_pace(uint8_t* m, uint32_t flagAddr, uint32_t startCount, uint32_t now) {
+|bool fepor::frame_pace(uint8_t* m, uint32_t flagAddr, uint32_t startCount, uint32_t now) {
 |    uint32_t flags = ld32(m, flagAddr);
 |    if (!kSmoothPacing || (flags & 9u)) {
 |        if (startCount != now && !(flags & 8u)) st32(m, flagAddr, flags | 4u);

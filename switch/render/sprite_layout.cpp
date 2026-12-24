@@ -135,23 +135,26 @@ bool SpriteRect::is_glyph(const GxTextureDesc& tex) const {
 SpriteKind SpriteRect::classify(const GxVertex* v, int count, const GxRenderState& st, const GxTextureDesc& tex,
                                 const SpriteHints& hints) {
     if (!measure(v, count, st, tex)) return SpriteKind::Other;
-    const float x = origin[0] + span[0] * .5f, y = origin[1] + span[1] * .5f;  // centre
+    // The places below are those in the wide picture.
+    const float narrow = hints.wide ? 1.f : .75f;
+    const float x = (origin[0] + span[0] * .5f - kGuestCentre) * narrow + kGuestCentre, width = span[0] * narrow;
+    const float y = origin[1] + span[1] * .5f;  // x and y: the centre
     // The unit photo that follows the map cursor.
-    if (hints.popup && within(span[0], 44, 52) && within(span[1], 58, 66) && within(texels[0], 59, 66) &&
-        within(texels[1], 56, 66) && natural_size())
+    if (hints.popup && within(width, 44, 52) && within(span[1], 58, 66) && within(texels[0], 59, 66) &&
+        within(texels[1], 56, 66) && natural_size(hints.wide))
         return SpriteKind::Popup;
     // Talk portraits and the tiles that animate their eyes and mouth.
-    if (!hints.unitScreen && tex.format == kGxC8 && whole(tex, .02f) && natural_size()) {
+    if (!hints.unitScreen && tex.format == kGxC8 && whole(tex, .02f) && natural_size(hints.wide)) {
         const bool base = tex.width == 192 && tex.height == 128;
         const bool tile = within(tex.width, 8, 48) && within(tex.height, 8, 40) && (x < 229 || x > 370) &&
                           (within(y, 27, 117) || within(y, 322, 421));
         if (base || tile) return SpriteKind::Dialogue;
     }
     // The portrait on the unit screen, and its animated tiles.
-    if (hints.unitScreen && within(x, 286, 343) && within(y, 52, 106) && within(span[0], 8, 39) &&
+    if (hints.unitScreen && within(x, 286, 343) && within(y, 52, 106) && within(width, 6, 39) &&
         within(span[1], 7, 37) && within(texels[0], 8, 48) && within(texels[1], 8, 48))
         return SpriteKind::Face;
-    if (hints.unitScreen && within(x, 285, 344) && within(y, 42, 92) && within(span[0], 64, 160) &&
+    if (hints.unitScreen && within(x, 285, 344) && within(y, 42, 92) && within(width, 64, 160) &&
         within(span[1], 64, 144) && texels[0] >= 56 && texels[1] >= 56)
         return SpriteKind::Portrait;
     return hints.font && is_glyph(tex) ? SpriteKind::Glyph : SpriteKind::Other;

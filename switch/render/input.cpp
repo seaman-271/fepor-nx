@@ -80,6 +80,7 @@ struct Input::Impl {
         u64 prev_buttons = 0, suppress = 0;
         uint16_t stable_buttons = 0;
         uint64_t release_at[16]{};
+        bool shown = false;     // the menu, one turn ago
         uint64_t minus_at = 0;  // tick of the Minus press being held, 0 when none
 
         while (running.load(std::memory_order_relaxed)) {
@@ -105,6 +106,9 @@ struct Input::Impl {
 
             MenuState& ms = menu_state();
             const bool was = ms.open.load();
+            const bool closed = shown && !was;  // by itself: a state was loaded
+            if (closed) suppress = rawButtons;
+            shown = was;
             // Minus opens the menu when held for half a second, or at once ("Open menu"
             // in the settings); one press closes it.
             if (was || !(b & HidNpadButton_Minus)) minus_at = 0;
@@ -136,10 +140,11 @@ struct Input::Impl {
                 int dx = !!(pressed & HidNpadButton_Right) - !!(pressed & HidNpadButton_Left);
                 const int tab = !!(pressed & HidNpadButton_R) - !!(pressed & HidNpadButton_L);
                 if (tab) menu_tab(tab);
+                else if (pressed & (HidNpadButton_X | HidNpadButton_Y)) menu_state_key(pressed & HidNpadButton_X);
                 else menu_action(dy, dx, pressed & HidNpadButton_A);
                 if (!ms.open.load()) suppress = rawButtons;  // the menu closed itself
             }
-            const bool menu_open = was || ms.open.load();
+            const bool menu_open = was || closed || ms.open.load();
 
             // Press immediately. Debounce releases independently so a second
             // button cannot restart the first button's timer.

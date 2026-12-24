@@ -5,6 +5,7 @@
 // window, the locked cache, and the EXI/SI/DSP/DI/AI register windows.
 // Patches, cheats, save states and speed steering are left out.
 #include "fepor/rt.h"
+#include "fepor/state_io.h"
 
 #include <algorithm>
 #include <atomic>
@@ -279,6 +280,9 @@ struct TapSink final : GxSink {
     void on_finish() override {
         finish = true;
         if (inner) inner->on_finish();
+    }
+    void on_idle() override {
+        if (inner) inner->on_idle();
     }
     void on_token(uint16_t t) override {
         has_token = true;
@@ -557,6 +561,7 @@ void gx_worker_loop(Hw::Impl* sp) {
         tap.has_token = false;
         const uint64_t t0 = profile_ns();
         s.gx.feed(s.gx_slot_mem.data() + (size_t)slot * kGxChunkSize, len, ram, &tap);
+        if (s.gx_active.load(std::memory_order_relaxed) == 1) tap.on_idle();  // this was the last one
         g_guest_perf.gx_feed_ns.fetch_add(profile_ns() - t0, std::memory_order_relaxed);
         if (s.trace_gx && tap.finish) {
             std::fprintf(stderr, "gx: draw done; draws %llu vertices %llu copies %llu unknown %llu bytes %llu\n",
@@ -920,6 +925,25 @@ uint32_t Hw::gx_ticket() {
 bool Hw::gx_decoded(uint32_t ticket) {
     std::lock_guard<std::mutex> lk(impl_->gx_mu);
     return impl_->gx_stop || (int32_t)(impl_->gx_cons - ticket) >= 0;
+}
+
+bool Hw::disc_busy() const { return impl_->di.busy(); }
+
+void Hw::state(StateIo& io, const std::shared_ptr<StateShot>& shot) {
+    Impl& s = *impl_;
+    flush_pending(s, false);  // the worker is idle from here until the next FIFO store
+    io.bytes(s.mem.data(), s.mem.size());
+    io.bytes(s.locked.data(), s.locked.size());
+    s.di.state(io);
+    s.exi.state(io);
+    s.si.state(io);
+    s.dsp.state(io);
+    s.ai.state(io);
+    s.gx.state(io);
+    io(s.vi_di, s.vi_period, s.retraces, s.gx_linked, s.gx_recording, s.gx_gather_len, s.gx_gather);
+    io(s.pe_intsr, s.pe_token, s.pe_finish_pending);
+    io.time(s.vi_next);
+    s.sink->state(io, shot);
 }
 
 bool Hw::disc_loading() const { return impl_->di.loading(); }

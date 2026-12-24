@@ -26,4 +26,7 @@ bool forecast(Forecast& out);
 /// The battle scene is over: forget the numbers last returned. Scenes without a
 /// fight, such as healing, then have none.
 void forecast_done();
+/// The numbers for a save state, and those of the state that was loaded (0: none).
+uint64_t forecast_state();
+void forecast_restore(uint64_t state);
 }  // namespace fepor::rt

@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "fepor/rt.h"
+#include "fepor/state_io.h"
 
 namespace fepor::rt {
 namespace {
@@ -43,6 +44,12 @@ Ai::Ai() : impl_(std::make_unique<Impl>()) {}
 Ai::~Ai() = default;
 
 uint64_t Ai::rate() const { return impl_->rate(); }
+
+void Ai::state(StateIo& io) {
+    Impl& s = *impl_;
+    io(s.regs, s.control, s.base, s.playing);
+    io.time(s.playing_since);
+}
 
 uint32_t Ai::read(uint32_t off) {
     Impl& s = *impl_;

@@ -38,6 +38,7 @@ public:
     Ax& operator=(const Ax&) = delete;
     // Start a fresh ucode state (what the DSP does when the boot task starts the ucode).
     void reset();
+    void state(StateIo& io);
     // Handle one mail from the CPU; when it returns true, *reply is the mail the ucode answers with.
     bool handle_mail(uint32_t mail, AxMem& mem, uint32_t* reply);
 

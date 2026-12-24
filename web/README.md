@@ -4,15 +4,17 @@ A page that builds the port from your disc image without installing anything. It
 `build.sh` does, in the browser:
 
 1. reads `main.dol` from the `.iso`, checks it and applies the 16:9 code
-2. runs `fepor-recomp`, compiled to WebAssembly, and applies `switch/port_edits.txt`
-   and the step of `tools/trim_calls.py` (`web/lib/trim.js`)
+2. runs `fepor-recomp`, compiled to WebAssembly, with and without the 16:9 code, applies
+   `switch/port_edits.txt` and joins the two (`web/lib/aspect.js`), then does the step of
+   `tools/trim_calls.py` (`web/lib/trim.js`)
 3. compiles and optimises the game code with Clang (also WebAssembly), several pieces at a time
 4. links it with the rest of the port, which is compiled in advance because it has no game code in it
 5. saves `fepor-nx.nro` and your disc image to the SD card or as a `.zip`
 
 The disc image never leaves the PC, and the page has no game code or data. The compiler flags come
-from `switch/Makefile` and `tools/switch-clang`, so there is only one place to change them. Two things
-differ from the normal build: LLD links instead of GNU ld, and there is no Clang profile (PGO).
+from `switch/Makefile` and `tools/switch-clang`, so there is only one place to change them. One thing
+differs from the normal build: LLD links instead of GNU ld. The speed profile (`switch/fepor.profdata`)
+is the same.
 
 ## Publishing it
 

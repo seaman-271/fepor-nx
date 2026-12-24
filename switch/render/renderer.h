@@ -8,6 +8,7 @@
 //   render_sprites.cpp   2D draws: sharp pixels, and the 16:9 layout of the UI
 //   render_present.cpp   EFB copies, showing a frame, overlays
 //   render_effects.cpp   SMAA and the CRT filter
+//   render_shots.cpp     pictures for save states
 //   render_stats.cpp     GPU timing and the log lines every two seconds
 #pragma once
 
@@ -26,6 +27,7 @@
 #include "forecast_panel.h"
 #include "side_border.h"
 #include "frame_queue.h"
+#include "glow_run.h"
 #include "image_pool.h"
 #include "menu.h"
 #include "mesh_info.h"
@@ -87,7 +89,7 @@ constexpr uint32_t kDescOverlay = kDescCopyBase + kCopySlots;
 constexpr uint32_t kDescForecast = kDescOverlay + 1;
 constexpr uint32_t kDescBorder = kDescForecast + 1;
 constexpr uint32_t kDescEffects = kDescBorder + 1;
-constexpr uint32_t kEffectImages = 5;
+constexpr uint32_t kEffectImages = 6;
 constexpr uint32_t kDescTexBase = kDescEffects + kEffectImages;
 constexpr uint32_t kMiscImageSet = 0;          // 4096 * 32 bytes
 constexpr uint32_t kMiscSamplerSet = 0x20000;  // 256 * 32 bytes
@@ -306,6 +308,30 @@ private:
     bool load_shaders();
     void load_spec_shaders();
     const DrawTraits& traits(const GxRenderState& st);
+    bool emit(DrawCall& d);
+
+    // ---- The alpha channel (alpha_area.cpp)
+    struct Marks {
+        bool known = false;
+        int base = 0;  // alpha outside the box, 0..255
+        GuestBox box;
+        // A fill of the whole screen that nothing has needed yet
+        bool waiting = false;
+        int next = 0;
+        Event fill;
+    };
+    Marks marks_;
+    bool fills_alpha(const Event& ev, int& value) const;
+    bool outline_area(const Event& ev, GuestBox& box) const;
+    void settle_marks(const Event& ev);
+    void settle_marks();
+    void draw_fill(const GuestBox* box);
+    bool use_marks(DrawCall& d);
+    void add_marks(const DrawCall& d, const MeshInfo* mesh);
+    bool apply_limit(DrawCall& d) const;
+
+    GlowRun glow_;
+    bool draw_glow();
     DkShader const* spec_shader(const Event& ev);
     void bind_shaders(Slot& s, const DrawCall& d);
 
@@ -378,9 +404,14 @@ private:
     const SideWindow* base_window(const DrawCall& d, const GuestBox& box, bool hand, bool before) const;
 
     // render_present.cpp
-    struct PresentArea;
+    struct PresentArea {
+        uint32_t x, y, w, h;             // source in EFB pixels
+        float left, top, width, height;  // on the screen
+        uint32_t fullWidth;              // source width without the black sides
+    };
     bool on_copy(const Event& ev);
     bool on_present(const Event& ev);
+    bool show_frame(const Event& ev);
     bool finish_scene();
     void log_scene(bool movie, bool dialogue, bool battle);
     PresentArea present_area(const Event& ev, bool blackSides) const;
@@ -399,7 +430,13 @@ private:
                      uint32_t uboSize, uint32_t w, uint32_t h);
     bool ends_scene(const DrawCall& d) const;
     void smooth_scene();
-    void draw_crt(DkCmdBuf cb, int mode);
+    void draw_crt(DkCmdBuf cb, const PresentArea& area);
+
+    // render_shots.cpp
+    void plain_copy(DkCmdBuf cb, uint32_t desc, const DkImageView& target, uint32_t w, uint32_t h);
+    void keep_picture(DkCmdBuf cb);
+    bool on_save_shot(fepor::rt::StateShot& shot);
+    bool on_load_shot(fepor::rt::StateShot& shot);
 
     // render_stats.cpp
     DkGpuAddr timer_addr(const Slot& s, uint32_t report) const {
@@ -454,6 +491,9 @@ private:
 
     // ---- The guest's framebuffer and copies of it
     int resIndex_ = 1;
+    bool wide_ = true;  // how the game lays out the pictures that come now
+    NativeGrid grid() const { return native_grid(resIndex_, wide_); }
+    void set_wide(bool wide);
     uint32_t efbW_ = 640, efbH_ = 528;
     float efbWf_ = 640.0f, efbHf_ = 528.0f;
     DkImage efbColor_{}, efbDepth_{}, whiteImg_{};
@@ -462,18 +502,21 @@ private:
         DkImage image{};
         DkImageView view{};
         uint32_t w = 0, h = 0;         // used part in pixels
-        float guestX = 0, guestW = 0;  // where it was copied from
+        float guestX = 0, guestY = 0, guestW = 0, guestH = 0;  // where it was copied from
         int64_t id = -1;
+        GuestBox marks;  // the part where alpha is not the same all over, when known
+        bool marksKnown = false;
     };
     CopyImage copyImages_[kCopySlots]{};
     uint32_t copyImgW_ = 0, copyImgH_ = 0;  // size of every copy image
 
     // Images of render_effects.cpp. The CRT filter borrows the picture for the finished frame.
-    enum EffectImage { kPicture, kEdges, kWeights, kArea, kEnds };
+    enum EffectImage { kPicture, kEdges, kWeights, kArea, kEnds, kShot };
     struct {
         DkImage image{};
         DkImageView view{};
     } effects_[kEffectImages];
+    uint32_t shotW_ = 0, shotH_ = 0;  // the screen kept for a save state
 
     // ---- Swapchain
     DkSwapchain swapchain_ = nullptr;
@@ -530,6 +573,8 @@ private:
         bool base = false;         // the room of the base, see render_base.cpp
         bool figurePass = false;   // the next draws are the figure of a unit
         bool buttonBar = false, wideBackdrop = false;
+        bool placePicture = false;           // a picture of a place fills the screen
+        bool shade = false, mapBar = false;  // the darkened map and the button bar of the preparations
         uint64_t picture = 0;      // the snapshot of a 4:3 picture
         bool message = false;      // of the base; nothing but its text follows
         float handShift = 0;       // of the hand that points at a choice in the base
@@ -538,6 +583,7 @@ private:
         float hudAlpha = 0, hudFade = 0;           // opacity of the battle's HP bars, and of the black over them
         float expAlpha = 0;                        // the experience bar
         float fightAlpha = 0;                      // the HP bars of a fight on the map
+        float talkAlpha = 0;                       // the box of a talk in 4:3
         bool talkLeft = false, talkRight = false;  // boxes of a talk on the map
         float talkLeftEnd = 0, talkRightStart = 0;
         SideWindow windows[kMaxWindows];
@@ -546,7 +592,7 @@ private:
     Scene scene_;
     // The same about the previous frame.
     bool battleShown_ = false, fightShown_ = false, windowsShown_ = false, statsShown_ = false;
-    bool baseShown_ = false;
+    bool baseShown_ = false, prepareShown_ = false;
     SideWindow baseWindows_[kMaxWindows]{};
     uint32_t baseWindowCount_ = 0;
     float figureShift_ = 0;
@@ -574,6 +620,7 @@ private:
     uint32_t borderW_ = 0, borderH_ = 0;
     float borderFade_ = 0;
     float hudTop_ = 0;    // guest row of the HP bars' upper edge
+    bool hudBelow_ = false;  // the forecast is at the bottom of the screen instead
     float expShown_ = 0;  // highest opacity of the experience bar in this battle
 
     // ---- Numbers for the log, since the last report

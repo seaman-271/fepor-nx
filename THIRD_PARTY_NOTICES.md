@@ -9,6 +9,7 @@ FEPoR-Switch is licensed under GPL-2.0-or-later (see [LICENSE](LICENSE)). It bui
     `switch/third_party/fepor/guest_shim.cpp`
   - `switch/third_party/fepor/fp.cpp` (`fres`/`frsqrte`, from Dolphin's `Common/FloatUtils.cpp`,
     Copyright 2018 Dolphin Emulator Project, GPL-2.0-or-later)
+  - `switch/runtime/src/interp.cpp` spells the instructions the way its `ins.rs` does
 - **16:9 Gecko code** for `GFEE01` (`tools/gecko_wide.py`): a community code; its author is not known
   to this project. Please open an issue if it is yours, to be credited or to have it removed.
 - **Noto Sans Medium** (Copyright 2022 The Noto Project Authors, SIL Open Font License 1.1,

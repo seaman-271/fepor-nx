@@ -54,9 +54,13 @@ fepor::HostFn abi_find_function(uint32_t target) {
     }
     const std::vector<uint32_t> recent = machine().trace.recent(32);
     if (!recent.empty()) {
-        fepor::rt::log_printf("  recent calls (oldest first):");
-        for (uint32_t a : recent) fepor::rt::log_printf(" %08x", a);
-        fepor::rt::log_printf("\n");
+        std::string calls;
+        for (uint32_t a : recent) {
+            char one[12];
+            std::snprintf(one, sizeof one, " %08x", a);
+            calls += one;
+        }
+        fepor::rt::log_printf("  recent calls (oldest first):%s\n", calls.c_str());
     }
     fepor::rt::card_flush();
     fepor::rt::log_flush();

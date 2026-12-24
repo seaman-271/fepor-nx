@@ -151,6 +151,8 @@ void Renderer::log_guest_sites() {
 }
 
 void Renderer::log_draw_paths() {
+    if (const GlowRun::Report glow = glow_.take_report(); glow.sprites)
+        log_printf("glow: %u sprites, %u left out\n", glow.sprites, glow.dropped);
     log_printf("map gpu: %u draws, %u reused\n", (unsigned)stats_.mapDraws, (unsigned)stats_.mapReused);
     if (!stats_.meshInput) return;
     log_printf("geometry-v3: %llu input, %llu hidden (%llu draws), %llu repeats (%llu indexed draws)\n",

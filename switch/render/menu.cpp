@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <string>
 #include <vector>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -15,6 +16,7 @@
 #include "fepor/rt.h"
 #include "menu_font.h"
 #include "save_cards.h"
+#include "state_slots.h"
 
 namespace fepor_nx {
 namespace {
@@ -29,7 +31,8 @@ struct Color {
 };
 constexpr Color kText{255, 255, 255}, kDim{140, 140, 140}, kWindow{15, 15, 15, 240}, kTitle{41, 74, 122},
     kBorder{66, 66, 78}, kFrame{29, 47, 73}, kFrameHot{39, 73, 117}, kArrow{38, 82, 138}, kAccent{66, 150, 250},
-    kButton{35, 69, 109}, kDanger{122, 38, 38}, kRow{27, 34, 44}, kGood{140, 220, 160};
+    kButton{35, 69, 109}, kDanger{122, 38, 38}, kRow{27, 34, 44}, kGood{140, 220, 160},
+    kEmpty{8, 11, 16};
 
 struct Canvas {
     uint8_t* p;
@@ -80,6 +83,21 @@ struct Canvas {
             x += g.advance;
         }
     }
+    void picture(int x, int y, int pw, int ph, const uint8_t* rgba, int sw, int sh) const {  // averaged or repeated
+        for (int j = 0; j < ph; j++) {
+            const int y0 = j * sh / ph, y1 = std::max(y0 + 1, (j + 1) * sh / ph);
+            uint8_t* d = p + (size_t(y + j) * w + x) * 4;
+            for (int i = 0; i < pw; i++, d += 4) {
+                const int x0 = i * sw / pw, x1 = std::max(x0 + 1, (i + 1) * sw / pw), n = (x1 - x0) * (y1 - y0);
+                int sum[3]{};
+                for (int v = y0; v < y1; v++)
+                    for (int u = x0; u < x1; u++)
+                        for (int k = 0; k < 3; k++) sum[k] += rgba[(size_t(v) * sw + u) * 4 + k];
+                for (int k = 0; k < 3; k++) d[k] = uint8_t(sum[k] / n);
+                d[3] = 255;
+            }
+        }
+    }
     void check(int x, int y, int n, Color c) const {  // tick mark in an n x n box
         const int t = std::max(2, n / 7);
         for (int i = 0; i < n * 5 / 8; i++) {
@@ -111,21 +129,30 @@ MenuState& menu_state() {
 const char* resolution_label(int index) { return index == 2 ? "1080P" : index == 1 ? "720P" : "480P"; }
 
 namespace {
-enum class Kind { Check, Combo, Reset, Exit, Button, Flip, ResetControls, Card, UseCard, NewCard };
+enum class Kind { Check, Combo, Reset, Exit, Button, Flip, ResetControls, Card, UseCard, NewCard, State };
 struct Item {
     Kind kind;
     int tab;
     const char* label;
     const char* help;
     const char* key;  // settings.ini
-    int count, def;   // def: the default; for Button and Flip, which one
+    int count, def;   // def: the default; for Button, Flip and State, which one
     std::atomic<int> MenuState::* value;
     const char* names[5];
 };
-constexpr const char* kTabs[] = {"Display", "Game", "Controls", "Saves", "System"};
+constexpr const char* kTabs[] = {"Display", "Game", "Controls", "Saves", "States", "System"};
 constexpr int kTabCount = int(std::size(kTabs));
 // Rows of one tab follow each other.
 constexpr Item kItems[] = {
+    {Kind::Combo,
+     0,
+     "Picture",
+     "4:3 is the original game. Changes when you restart: L + R + Plus, or close the game.",
+     "aspect",
+     2,
+     0,
+     &MenuState::aspect,
+     {"16:9", "4:3"}},
     {Kind::Combo,
      0,
      "Text filter",
@@ -147,7 +174,7 @@ constexpr Item kItems[] = {
     {Kind::Combo,
      0,
      "Movies",
-     "4:3, stretched to 16:9, or zoomed (cuts top and bottom).",
+     "16:9: movies in 4:3, stretched, or zoomed (cuts top and bottom).",
      "movie",
      3,
      0,
@@ -165,20 +192,11 @@ constexpr Item kItems[] = {
     {Kind::Check,
      0,
      "Side borders",
-     "Carved stone instead of black beside 4:3 scenes.",
+     "16:9: carved stone instead of black beside 4:3 scenes.",
      "border",
      2,
      1,
      &MenuState::border,
-     {}},
-    {Kind::Check,
-     0,
-     "60 FPS spells",
-     "Adds pictures in between to big spells. The game runs them at 30.",
-     "spells",
-     2,
-     1,
-     &MenuState::spells,
      {}},
     {Kind::Check,
      0,
@@ -198,15 +216,15 @@ constexpr Item kItems[] = {
      2,
      &MenuState::aniso,
      {"Off", "2x", "4x", "8x", "16x"}},
-    {Kind::Combo,
+    {Kind::Check,
      0,
      "CRT filter",
-     "Scanlines, or a whole tube with curved glass.",
+     "Dark scanlines, a softer picture and dark edges, like on an old television.",
      "crt",
-     3,
+     2,
      0,
      &MenuState::crt,
-     {"Off", "Scanlines", "Tube"}},
+     {}},
     {Kind::Check,
      0,
      "Docked settings in handheld",
@@ -263,7 +281,7 @@ constexpr Item kItems[] = {
     {Kind::Button,
      2,
      "Enemy range",
-     "On the map, on your turn. Darker red: more enemies can attack.",
+     "On the map, on your turn. Shows where enemies can attack.",
      nullptr,
      0,
      kPadRange,
@@ -283,8 +301,14 @@ constexpr Item kItems[] = {
      nullptr,
      {}},
     {Kind::NewCard, 3, "New empty card", "Adds a card. The others stay as they are.", nullptr, 0, 0, nullptr, {}},
+    {Kind::State, 4, "", "", nullptr, 0, 0, nullptr, {}},
+    {Kind::State, 4, "", "", nullptr, 0, 1, nullptr, {}},
+    {Kind::State, 4, "", "", nullptr, 0, 2, nullptr, {}},
+    {Kind::State, 4, "", "", nullptr, 0, 3, nullptr, {}},
+    {Kind::State, 4, "", "", nullptr, 0, 4, nullptr, {}},
+    {Kind::State, 4, "", "", nullptr, 0, 5, nullptr, {}},
     {Kind::Combo,
-     4,
+     5,
      "Open this menu with Minus",
      "Press: opens at once. Hold: after half a second.",
      "menuhold",
@@ -292,8 +316,8 @@ constexpr Item kItems[] = {
      1,
      &MenuState::menuhold,
      {"Press", "Hold"}},
-    {Kind::Reset, 4, "Restore defaults", "Sets every option in all tabs back.", nullptr, 0, 0, nullptr, {}},
-    {Kind::Exit, 4, "Exit game", "To the HOME Menu. Unsaved progress is lost.", nullptr, 0, 0, nullptr, {}},
+    {Kind::Reset, 5, "Restore defaults", "Sets every option in all tabs back.", nullptr, 0, 0, nullptr, {}},
+    {Kind::Exit, 5, "Exit game", "To the HOME Menu. Unsaved progress is lost.", nullptr, 0, 0, nullptr, {}},
 };
 constexpr int kItemCount = int(std::size(kItems));
 
@@ -307,7 +331,10 @@ constexpr int tab_rows(int tab) {
     for (const Item& it : kItems) n += it.tab == tab;
     return n;
 }
-constexpr int kSavesTab = 3;
+constexpr int kSavesTab = 3, kStatesTab = 4;
+constexpr int kStateColumns = 3;
+static_assert(tab_rows(kStatesTab) == kStateSlots);
+constexpr int kWindowW = 916;  // of 1280
 constexpr int kMaxRows = [] {
     int n = tab_rows(kSavesTab) + 1 + kMaxCards;  // a list of the cards follows the rows
     for (int t = 0; t < kTabCount; t++) n = std::max(n, tab_rows(t));
@@ -347,6 +374,7 @@ void menu_load() {
             if (!std::strcmp(key, "chunk") && (v == 0 || v == 1)) menu_state().chunk = v;
             if (!std::strcmp(key, "spec") && (v == 0 || v == 1)) menu_state().spec = v;
             load_controls(key, v);
+            if (!std::strcmp(key, "crt") && v == 2) v = 1;  // had two kinds up to 1.1.6
             if (!std::strcmp(key, "card") && v >= 0 && v < kMaxCards) save_cards().wanted = v;
             for (const Item& it : kItems)
                 if (it.key && !std::strcmp(key, it.key) && v >= 0 && v < it.count)
@@ -365,7 +393,7 @@ void menu_save() {
     }
     std::fputs(
         "[display]\n; text/ui: 0 area, 1 nearest, 2 bilinear\n"
-        "; movie: 0 original, 1 stretched, 2 zoom\n; custom: 1 load\n; anisotropy: 0 off, 1 2x, 2 4x, 3 8x, 4 16x\n; crt: 0 off, 1 scanlines, 2 tube\n; menuhold: 0 press, 1 hold. All others: 1 on, 0 "
+        "; aspect: 0 16:9, 1 4:3; movie: 0 original, 1 stretched, 2 zoom\n; custom: 1 load\n; anisotropy: 0 off, 1 2x, 2 4x, 3 8x, 4 16x\n; menuhold: 0 press, 1 hold. All others: 1 on, 0 "
         "off\n",
         f);
     for (const Item& it : kItems) {
@@ -397,11 +425,50 @@ void menu_save() {
         if (exists) std::rename(kBackup, kSettingsPath);
     } else std::remove(kBackup);
 }
+namespace {
+// What the next press of the same button in the States tab would do.
+std::atomic<StateSlots::Job> g_asked{StateSlots::Job::None};
+
+void state_job(StateSlots::Job job, int slot) {
+    using Job = StateSlots::Job;
+    auto& s = menu_state();
+    StateSlots& slots = state_slots();
+    bool exists = false;
+    slots.look(slot, [&](const StateSlot& v) { exists = v.exists; });
+    if (slots.busy() || (!exists && job != Job::Save)) return;
+    // Saving to an empty slot loses nothing.
+    if (exists && !(s.confirm.load() && g_asked.load() == job)) {
+        g_asked = job;
+        s.confirm = true;
+        slots.clear_message();
+        return;
+    }
+    s.confirm = false;
+    slots.start(job, slot);
+}
+}  // namespace
+
+void menu_state_key(bool save) {
+    const Item& it = kItems[menu_state().row.load()];
+    if (it.kind != Kind::State) return;
+    state_job(save ? StateSlots::Job::Save : StateSlots::Job::Delete, it.def);
+    ++menu_state().revision;
+}
+
 void menu_action(int move, int change, bool accept) {
     auto& s = menu_state();
     const int i = s.row.load();
     const Item& it = kItems[i];
-    if (move) {
+    if (it.kind == Kind::State && (move || change)) {  // a grid
+        const int first = tab_first(it.tab), rows = kStateSlots / kStateColumns;
+        const int x = (it.def % kStateColumns + change + kStateColumns) % kStateColumns;
+        const int y = (it.def / kStateColumns + move + rows) % rows;
+        s.row = first + y * kStateColumns + x;
+        s.confirm = false;
+        state_slots().clear_message();
+    } else if (it.kind == Kind::State) {
+        if (accept) state_job(StateSlots::Job::Load, it.def);
+    } else if (move) {
         const int first = tab_first(it.tab), rows = tab_rows(it.tab);
         s.row = first + (i - first + move + rows) % rows;
         s.confirm = false;
@@ -441,6 +508,7 @@ void menu_tab(int step) {
     auto& s = menu_state();
     const int tab = (kItems[s.row.load()].tab + step + kTabCount) % kTabCount;
     if (tab == kSavesTab) save_cards().scan();
+    if (tab == kStatesTab) state_slots().scan();
     s.row = tab_first(tab);
     s.confirm = false;
     ++s.revision;
@@ -474,6 +542,58 @@ void menu_texture(unsigned char* p, unsigned w, unsigned h, int mode) {
     }
     std::fclose(f);
 }
+namespace {
+struct StateGrid {
+    int x, y, w, h;  // of the grid, in pixels
+    int cur;         // selected slot
+    bool confirm;
+};
+
+void draw_state(const Canvas& c, const StateGrid& g, int slot, const StateSlot& v) {
+    const int gap = c.s(12), cellW = (g.w - (kStateColumns - 1) * gap) / kStateColumns;
+    const int rows = kStateSlots / kStateColumns, cellH = (g.h - (rows - 1) * c.s(6)) / rows;
+    const int x = g.x + slot % kStateColumns * (cellW + gap), y = g.y + slot / kStateColumns * (cellH + c.s(6));
+    const int label = c.s(28), pictureH = cellH - label;
+    const bool hot = slot == g.cur;
+    c.rect(x, y, x + cellW, y + cellH, hot ? kFrameHot : kFrame);
+    const int w = std::min(cellW, pictureH * 16 / 9), h = w * 9 / 16;
+    const int px = x + (cellW - w) / 2, py = y + (pictureH - h) / 2;
+    c.rect(x, y, x + cellW, y + pictureH, kEmpty);
+    const auto centred = [&](int at, const char* t, Color col) { c.text(x + (cellW - c.width(t)) / 2, at, t, col); };
+    if (v.w) c.picture(px, py, w, h, v.rgba.data(), int(v.w), int(v.h));
+    else centred(y + (pictureH - c.font_height()) / 2, v.exists                                              ? "No preview"
+                                                        : state_slots().job() == StateSlots::Job::Scan ? ""
+                                                                                                       : "Empty",
+                 kDim);
+    const int ty = y + pictureH + (label - c.font_height()) / 2;
+    char t[24];
+    std::snprintf(t, sizeof t, "%d", slot + 1);
+    c.text(x + c.s(8), ty, t, hot ? kText : kDim);
+    if (v.exists) {
+        const int right = x + cellW - c.s(8) - c.width(v.time);
+        c.text(right, ty, v.time, hot ? kText : kDim);
+        c.text(right - c.s(12) - c.width(v.date), ty, v.date, hot ? kText : kDim);
+    }
+    if (hot) c.frame(x, y, x + cellW, y + cellH, c.s(3), kAccent);
+    // A line over the picture: a question, or what is going on.
+    const StateSlots& slots = state_slots();
+    const auto job = slots.busy() && slots.slot() == slot ? slots.job() : StateSlots::Job::None;
+    const char* over = job == StateSlots::Job::Save     ? "Saving..."
+                       : job == StateSlots::Job::Load   ? "Loading..."
+                       : job == StateSlots::Job::Delete ? "Deleting..."
+                                                        : nullptr;
+    const auto asked = g_asked.load();
+    if (!over && hot && g.confirm)
+        over = asked == StateSlots::Job::Save     ? "Replace? Press X again"
+               : asked == StateSlots::Job::Delete ? "Delete? Press Y again"
+                                                  : "Load? Press A again";
+    if (!over) return;
+    const int mid = y + pictureH / 2, half = c.s(17);
+    c.rect(x, mid - half, x + cellW, mid + half, g.confirm && !slots.busy() ? kDanger : kArrow);
+    centred(mid - c.font_height() / 2, over, kText);
+}
+}  // namespace
+
 MenuImage menu_render(uint8_t* pixels, bool open, bool big, bool docked) {
     auto& s = menu_state();
     char fps[32];
@@ -488,7 +608,7 @@ MenuImage menu_render(uint8_t* pixels, bool open, bool big, bool docked) {
     const int line = c.s(34), head = c.s(32), pad = c.s(14), box = c.s(26), thin = c.s(2) / 2;
     const int widgets = c.s(210);  // combo and button width; labels follow, as in Dear ImGui
     const int bar = c.s(36);
-    c.w = c.s(700);
+    c.w = c.s(kWindowW);
     c.h = head + c.s(8) + bar + c.s(6) + kMaxRows * line + c.s(6) + 2 * line + c.s(8);  // one size for all tabs
     const int textDy = (box - c.font_height()) / 2;
     auto centred = [&](int x0, int x1, int y, const char* t, Color col) {
@@ -522,7 +642,7 @@ MenuImage menu_render(uint8_t* pixels, bool open, bool big, bool docked) {
     for (int i = 0; i < kItemCount; i++) {
         const Item& it = kItems[i];
         const bool hot = i == cur;
-        if (it.tab != kItems[cur].tab) continue;
+        if (it.tab != kItems[cur].tab || it.kind == Kind::State) continue;
         const int top = y + (line - box) / 2;
         const bool isButton = it.kind == Kind::Button, isCard = it.kind == Kind::Card, isFlip = it.kind == Kind::Flip;
         if (!it.value && !isButton && !isCard && !isFlip) {
@@ -568,7 +688,8 @@ MenuImage menu_render(uint8_t* pixels, bool open, bool big, bool docked) {
             if (hot) c.frame(x, top, x + widgets, top + box, c.s(2), kAccent);
             x += widgets;
         }
-        const bool off = docked && it.value == &MenuState::docked;
+        const bool sides = it.value == &MenuState::movie || it.value == &MenuState::border;
+        const bool off = (docked && it.value == &MenuState::docked) || (sides && s.aspect.load() != 0);
         c.text(x + c.s(10), top + textDy, it.label, off ? kDim : kText);
         y += line;
     }
@@ -592,14 +713,26 @@ MenuImage menu_render(uint8_t* pixels, bool open, bool big, bool docked) {
             if (i == cards.mounted.load()) c.text(c.w - pad - c.s(12) - c.width("in use"), ty, "in use", kGood);
         }
     }
-    const char* help = kItems[cur].help;
+    const bool states = kItems[cur].tab == kStatesTab;
+    std::string said;
+    if (states) {
+        const StateGrid grid{pad, y, c.w - 2 * pad, kMaxRows * line, kItems[cur].def, confirm};
+        for (int i = 0; i < kStateSlots; i++)
+            state_slots().look(i, [&](const StateSlot& v) { draw_state(c, grid, i, v); });
+        said = state_slots().message();
+        if (said.empty()) said = "The whole game as it is now. Your saves on the memory card are not touched.";
+    }
+    const char* help = states ? said.c_str() : kItems[cur].help;
     if (controls().waiting.load() >= 0) help = "Press the new button, or Minus to cancel.";
     else if (kItems[cur].kind == Kind::UseCard && save_cards().shown.load() == save_cards().mounted.load())
         help = "The game already uses this card. Pick another one above.";
     y = rowsEnd + c.s(4);
     c.rect(pad, y + c.s(3), c.w - pad, y + c.s(3) + thin * 2, kBorder);
     c.text(pad, y + c.s(8), help, kText);
-    c.text(pad, y + c.s(8) + c.s(29), "L/R: tab     D-pad: move, change     A: select     B: save, close", kDim);
+    c.text(pad, y + c.s(8) + c.s(29),
+           states ? "L/R: tab     D-pad: move     X: save     A: load     Y: delete     B: close"
+                  : "L/R: tab     D-pad: move, change     A: select     B: save, close",
+           kDim);
     c.frame(0, 0, c.w, c.h, thin * 2, kBorder);
     return {c.w, c.h};
 }

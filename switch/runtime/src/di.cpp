@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "fepor/rt.h"
+#include "fepor/state_io.h"
 
 namespace fepor::rt {
 namespace {
@@ -261,6 +262,13 @@ void Di::reset() {
 }
 
 bool Di::loading() const { return impl_->busy && !impl_->done.load(std::memory_order_acquire); }
+
+bool Di::busy() const {
+    impl_->poll();
+    return impl_->busy;
+}
+
+void Di::state(StateIo& io) { io(impl_->regs, impl_->status, impl_->cover); }
 
 bool Di::interrupt_pending() const {
     impl_->poll();

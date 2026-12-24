@@ -14,6 +14,7 @@
 #include "input.h"
 #include "renderer.h"
 #include "saltynx.h"
+#include "state_slots.h"
 
 namespace fepor_nx {
 
@@ -226,6 +227,7 @@ bool Renderer::on_clear(const Event& ev) {
     s.hasScissor = true;
     s.scissor = DkScissor{0, 0, efbW_, efbH_};
     if (ev.clear_color) {
+        marks_ = {.known = true, .base = ev.rgba[3], .box = {1e6f, -1e6f, 1e6f, -1e6f}};
         dkCmdBufClearColorFloat(s.cb, 0, DkColorMask_RGBA, ev.rgba[0] / 255.0f, ev.rgba[1] / 255.0f,
                                 ev.rgba[2] / 255.0f, ev.rgba[3] / 255.0f);
     }
@@ -252,14 +254,29 @@ void Renderer::update_menu() {
     overlayDirty_ = true;
 }
 
+// The glowing sprites collected so far.
+bool Renderer::draw_glow() {
+    if (glow_.empty()) return true;
+    const Event& ev = glow_.build();
+    return ev.verts.empty() || on_draw(ev);
+}
+
 bool Renderer::handle(const Event& ev) {
     bool ok = true;
+    if (ev.kind == EventKind::Draw && glow_.take(ev)) return true;
+    if (!draw_glow()) return false;
+    if (ev.kind == EventKind::Copy || ev.kind == EventKind::Present || ev.kind == EventKind::SaveShot) settle_marks();
     switch (ev.kind) {
-        case EventKind::Draw: ok = on_draw(ev); break;
+        case EventKind::Draw: ok = glow_.take(ev) || on_draw(ev); break;
         case EventKind::Copy: ok = on_copy(ev); break;
         case EventKind::Clear: ok = on_clear(ev); break;
         case EventKind::Present: ok = on_present(ev); break;
         case EventKind::Finish: break;
+        case EventKind::SaveShot:
+            ok = on_save_shot(*ev.shot);
+            ev.shot->finish();
+            break;
+        case EventKind::LoadShot: ok = on_load_shot(*ev.shot); break;
     }
     if (ok && gpuQueue_ && dkQueueIsInErrorState(gpuQueue_)) {
         log_printf("render: deko3d queue is in an error state\n");
@@ -303,7 +320,7 @@ bool Player::play_one(const Event& ev) {
     const bool present = ev.kind == EventKind::Present && !renderer_.drops(ev);
     const uint64_t start = present ? armGetSystemTick() : 0;
     if (!renderer_.handle(ev)) return false;
-    if (ev.kind == EventKind::Present) half_ = ev.half_rate && menu_state().spells.load(std::memory_order_relaxed);
+    if (ev.kind == EventKind::Present) half_ = ev.half_rate;
     if (!present) return true;
     g_render_presents.fetch_add(1, std::memory_order_relaxed);
     renderer_.note_present(armGetSystemTick() - start);
@@ -385,7 +402,7 @@ bool run_renderer(std::shared_ptr<FrameQueue> queue, void (*on_ready)(), void (*
     std::vector<Event> batch;
     batch.reserve(512);
     bool ok = true;
-    while (appletMainLoop() && !queue->stopped() && !menu_state().quit.load(std::memory_order_relaxed)) {
+    while (appletMainLoop() && !queue->stopped() && (!menu_state().quit.load(std::memory_order_relaxed) || state_slots().busy())) {
         bool any = false;
         for (int pass = 0; ok && pass < 4; pass++) {
             queue->take(batch);
@@ -403,6 +420,7 @@ bool run_renderer(std::shared_ptr<FrameQueue> queue, void (*on_ready)(), void (*
     }
     if (menu_state().save.exchange(false)) menu_save();
     input.stop();
+    state_slots().finish();
     queue->stop();
     renderer.poll_stats(true);
     renderer.destroy();

@@ -84,6 +84,9 @@ bool fepor::rt::forecast(Forecast& out) {
     return true;
 }
 
+uint64_t fepor::rt::forecast_state() { return g_forecast.load(std::memory_order_acquire); }
+void fepor::rt::forecast_restore(uint64_t state) { g_forecast.store(state, std::memory_order_release); }
+
 void fepor::rt::forecast_done() {
     // A fight worked out in the meantime keeps its numbers.
     if (g_shown) g_forecast.compare_exchange_strong(g_shown, 0, std::memory_order_acq_rel);

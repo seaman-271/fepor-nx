@@ -13,6 +13,8 @@ void MeshInfo::build(const uint8_t* data, unsigned vertexCount, uint16_t* indice
     uint16_t last[kHashSize]{};  // hash -> vertex + 1
     unique = 0;
     rigid = true;
+    otherMatrix = false;
+    for (Part& part : parts) part = {{32767, 32767, 32767}, {-32768, -32768, -32768}};
     for (unsigned i = 0; i < vertexCount; ++i) {
         const uint8_t* p = data + kVertexBytes * i;
         // Two vertices are the same only when all 24 bytes agree. A hash
@@ -26,16 +28,57 @@ void MeshInfo::build(const uint8_t* data, unsigned vertexCount, uint16_t* indice
         indices[i] = i;
         ++unique;
         rigid = rigid && p[9] == 0;  // matrix index
+        otherMatrix = otherMatrix || p[9] >= kMatrices;
+        Part& part = parts[p[9] < kMatrices ? p[9] : 0];
         for (int j = 0; j < 3; ++j) {
             const int x = (int16_t)(p[2 * j] << 8 | p[2 * j + 1]);  // big-endian position
             low[j] = std::min(low[j], x);
             high[j] = std::max(high[j], x);
+            part.low[j] = std::min(part.low[j], x);
+            part.high[j] = std::max(part.high[j], x);
         }
     }
     for (int j = 0; j < 3; ++j) {
         center[j] = .5f * (low[j] + high[j]);
         radius[j] = .5f * (high[j] - low[j]);
     }
+}
+
+bool MeshInfo::bounds(const fepor::rt::MapUniform& u, const float* viewport, GuestBox& box) const {
+    if (!(u.nm[0][3] > 0 && viewport[2] > 0 && viewport[3] > 0)) return false;
+    const bool wide = u.nm[2][3] < 0;  // 16-bit normals take the place of the matrix number
+    if (!wide && otherMatrix) return false;
+    box = GuestBox{1e6f, -1e6f, 1e6f, -1e6f};
+    for (int matrix = 0; matrix < (wide ? 1 : kMatrices); ++matrix) {
+        const Part& part = parts[matrix];
+        if (!wide && part.low[0] > part.high[0]) continue;
+        const float(*rows)[4] = u.pm;
+        if (matrix) rows = &u.tex[0][0] + (matrix * 6 - 3);  // as in map.vert
+        float middle[3], reach[3];
+        for (int j = 0; j < 3; ++j) {
+            middle[j] = rows[j][3];
+            reach[j] = 0;
+            for (int k = 0; k < 3; ++k) {
+                const float m = rows[j][k] * u.nm[0][3];
+                middle[j] += m * (wide ? center[k] : .5f * float(part.low[k] + part.high[k]));
+                reach[j] += std::abs(m) * (wide ? radius[k] : .5f * float(part.high[k] - part.low[k]));
+            }
+        }
+        const float nearW = -middle[2] - reach[2], farW = -middle[2] + reach[2];
+        if (!(nearW > .01f && farW < 1e8f)) return false;
+        float edge[2][2];
+        for (int j = 0; j < 2; ++j) {
+            // The projection of map.vert, as an interval.
+            const float scale = u.proj[j][j] * (j ? -1.f : 1.f), bias = u.proj[j][2] * (j ? 1.f : -1.f);
+            const float l = middle[j] * scale - reach[j] * std::abs(scale), h = middle[j] * scale + reach[j] * std::abs(scale);
+            edge[j][0] = viewport[j] + (1.f + bias + l / (l < 0 ? nearW : farW)) * (.5f * viewport[j + 2]);
+            edge[j][1] = viewport[j] + (1.f + bias + h / (h > 0 ? nearW : farW)) * (.5f * viewport[j + 2]);
+            if (!(edge[j][0] > -1e6f && edge[j][1] < 1e6f)) return false;
+        }
+        box.left = std::min(box.left, edge[0][0] - 1.f), box.right = std::max(box.right, edge[0][1] + 1.f);
+        box.top = std::min(box.top, edge[1][0] - 1.f), box.bottom = std::max(box.bottom, edge[1][1] + 1.f);
+    }
+    return true;
 }
 
 // Transforms the bounding box with the absolute matrix. Meshes with wide

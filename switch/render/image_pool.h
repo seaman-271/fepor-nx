@@ -17,6 +17,9 @@ struct ImageSpec {
 // compressed images take whole 64 KiB pages, so width * height * 4 is too small.
 uint32_t image_pool_size(DkDevice device, const ImageSpec* specs, uint32_t count);
 
+DkMemBlock create_block(DkDevice device, uint32_t bytes, uint32_t flags);
+void destroy_block(DkMemBlock& block);
+
 struct ImagePool {
     DkMemBlock mem = nullptr;
     DkGpuAddr gpu = 0;

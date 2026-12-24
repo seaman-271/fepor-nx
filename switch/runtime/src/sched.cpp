@@ -128,6 +128,7 @@ struct Thread {
     ParkToken park;  // valid when parked
     std::function<void(fepor::Context*)> body;
     bool unwinding = false;
+    uint32_t entry = 0;  // guest address the thread began at
     std::unique_ptr<uint8_t[]> stack;
     Fiber fiber{};
 };
@@ -391,6 +392,67 @@ void sched_serve_boot() {
 bool sched_unwinding() { return thr(state(), sched_current()).unwinding; }
 
 void sched_set_unwinding() { thr(state(), sched_current()).unwinding = true; }
+
+void sched_set_entry(uint32_t entry) { thr(state(), sched_current()).entry = entry; }
+
+namespace {
+// The idle thread keeps nothing between its rounds. It is the only one that is still
+// known well enough after an interrupt: it can begin anew.
+constexpr uint32_t kIdleThread = 0x800b50e4u;
+}  // namespace
+
+bool sched_export(std::vector<SavedThread>& out) {
+    State& s = state();
+    out.clear();
+    const Thread& me = thr(s, s.running);
+    if (me.has_irq_ctx || !me.irq_frames.empty()) return false;
+    const auto add = [&](const Thread& t) -> SavedThread& {
+        SavedThread v;
+        v.context = *t.ctx;
+        v.entry = t.entry;
+        v.has_last_save = t.has_last_save;
+        v.last_save = t.last_save;
+        out.push_back(v);
+        return out.back();
+    };
+    add(me).running = true;
+    for (const ParkedEntry& p : s.parked) {
+        if (!(p.fp == fingerprint(p.ctx))) continue;  // has ended
+        const Thread& t = thr(s, p.id);
+        if (t.park.after_irq && t.entry != kIdleThread) return false;
+        SavedThread& v = add(t);
+        v.parked = p.ctx;
+        v.after_irq = t.park.after_irq;
+    }
+    return true;
+}
+
+void sched_import(const std::vector<SavedThread>& threads, void (*body)(const SavedThread&, fepor::Context*)) {
+    State& s = state();
+    int running = -1;
+    for (const SavedThread& v : threads) {
+        auto t = std::make_unique<Thread>();
+        t->own = std::make_unique<fepor::Context>(v.context);
+        t->ctx = t->own.get();
+        t->ctx->ram = machine().ram_ptr();
+        t->entry = v.entry;
+        t->has_last_save = v.has_last_save;
+        t->last_save = v.last_save;
+        t->body = [v, body](fepor::Context* c) { body(v, c); };
+        init_fiber(*t);
+        const int id = (int)s.threads.size();
+        if (v.running) {
+            running = id;
+        } else {
+            t->park = ParkToken{true, v.parked, v.after_irq};
+            parked_add(s, v.parked, id, fingerprint(v.parked));
+        }
+        s.threads.push_back(std::move(t));
+    }
+    if (running < 0) sched_fatal("save state without a running thread");
+    switch_to(s, s.running, running, ParkToken{}, SavedWords{});
+    sched_fatal("save state: back on the first stack");
+}
 
 uint64_t sched_switches() { return g_stats.switches; }
 

@@ -22,7 +22,8 @@ constexpr uint32_t kMapStride = MeshInfo::kVertexBytes;
 
 uint32_t align16(uint32_t bytes) { return (bytes + 15) & ~15u; }
 
-// Primitive type and vertex count for deko3d. False when nothing is left to draw.
+}  // namespace
+
 bool set_topology(DrawCall& d) {
     const size_t n = d.input_vertices();
     size_t least = 3;
@@ -63,8 +64,6 @@ bool set_topology(DrawCall& d) {
     return n >= least;
 }
 
-}  // namespace
-
 bool Renderer::clip_scissor(DrawCall& d) const {
     const int32_t* scissor = d.st.scissor;
     // No height clips every pixel: text boxes opening or closing, clipped
@@ -75,7 +74,7 @@ bool Renderer::clip_scissor(DrawCall& d) const {
     d.right = std::min((int)fepor::rt::kEfbW - 1, scissor[0] + scissor[2] - 1);
     d.bottom = std::min((int)fepor::rt::kEfbH - 1, scissor[1] + scissor[3] - 1);
     if (d.left > d.right || d.top > d.bottom) return false;
-    const NativeGrid grid = native_grid(resIndex_);
+    const NativeGrid grid = this->grid();
     d.pixelLeft = std::clamp(grid.x(d.left), 0, (int)efbW_ - 1);
     d.pixelTop = std::clamp(grid.y(d.top), 0, (int)efbH_ - 1);
     d.pixelRight = std::clamp(grid.x(d.right + 1) - 1, 0, (int)efbW_ - 1);
@@ -102,6 +101,7 @@ bool Renderer::upload_map_vertices(Slot& s, DrawCall& d) {
         (d.prim == DkPrimitive_TriangleStrip || d.prim == DkPrimitive_Triangles || d.prim == DkPrimitive_TriangleFan);
     const uint32_t total = bytes + (mesh ? (count * 2 + 7) & ~7u : 0u);  // room for indices
     if (s.mapUsed + total > kMapSize) {
+        add_marks(d, nullptr);
         std::memcpy(s.cpu + kVtxOff + s.vtxUsed, src, bytes);
         s.vtxUsed += align16(bytes);
         return true;
@@ -114,12 +114,13 @@ bool Renderer::upload_map_vertices(Slot& s, DrawCall& d) {
     if (same) ++stats_.mapReused;
     else std::memcpy(dst, src, bytes);
     bool changed = !same, visible = true;
+    const MeshInfo* known = nullptr;
     if (mesh) {
         if (s.meshNumber == s.meshCache.size()) s.meshCache.emplace_back();
         MeshInfo& info = s.meshCache[s.meshNumber++];
-        const bool known =
+        const bool current =
             same && info.generation + 1 == s.meshGeneration && info.offset == offset && info.count == count;
-        if (!known) {
+        if (!current) {
             uint16_t indices[MeshInfo::kMaxVertices];
             info.build(src[0], count, indices);
             info.offset = offset;
@@ -136,6 +137,7 @@ bool Renderer::upload_map_vertices(Slot& s, DrawCall& d) {
         const uint32_t stages = d.traits.stages;
         const bool scenery = d.st.perspective && (stages >= 3 || (!d.traits.shadow && d.ev.efb_tex[0] < 0));
         visible = !(scenery && info.outside(d.map->u, d.st.viewport, d.left, d.top, d.right, d.bottom));
+        known = &info;
         if (!visible) {
             ++stats_.meshRejected;
             stats_.meshHidden += count;
@@ -145,6 +147,7 @@ bool Renderer::upload_map_vertices(Slot& s, DrawCall& d) {
             stats_.meshRepeated += count - info.unique;
         }
     }
+    if (visible) add_marks(d, known);
     s.mapUsed += total;
     if (changed) s.dirtyMapEnd = s.mapUsed;
     s.mapValid = std::max(s.mapValid, s.mapUsed);
@@ -332,6 +335,10 @@ void Renderer::correct_viewport(DrawCall& d) {
     DrawSpan span;
     if (!span.measure(ev.verts, viewport, outline)) return;
     const float width = span.width();
+    if (!wide_) {  // nothing is squeezed
+        if (d.movie && within(width, 570, 820) && span.top < 8 && span.bottom > 440) scene_.movie = true;
+        return;
+    }
     float newLeft = span.left, newWidth = width;
     int fill = 0;
     if (d.movie) {
@@ -720,7 +727,7 @@ static bool fully_transparent(const DrawCall& d) {
     constexpr uint32_t kAlphaRas = 0x08ffd0, kAlphaTexRas = 0x08f2f0;
     const auto& st = d.st;
     const size_t n = d.map ? 0 : d.input_vertices();
-    if (!n || n > 16 || d.traits.stages != 1) return false;
+    if (!n || (n > 16 && d.ev.prim != GxPrim::Lines) || d.traits.stages != 1) return false;
     const uint32_t blend = st.blend_mode;
     if (!(blend & kBlendEnable) || (blend & (kBlendSubtract | kWriteAlpha | kLogic)) || (st.z_mode & 0x11) == 0x11)
         return false;
@@ -737,14 +744,21 @@ static bool fully_transparent(const DrawCall& d) {
 
 bool Renderer::on_draw(const Event& ev) {
     if (!ev.state) return true;
+    settle_marks(ev);
     DrawCall d(ev, traits(*ev.state));
-    const uint32_t stages = d.traits.stages;
     note_picture_edges(d);
     watch_flat_quad(d);
     if (fully_transparent(d)) return true;
     if (ends_scene(d)) smooth_scene();
-    if (!set_topology(d) || !clip_scissor(d)) return true;
+    if (!set_topology(d) || !clip_scissor(d) || !use_marks(d)) return true;
+    return emit(d);
+}
 
+bool Renderer::emit(DrawCall& d) {
+    const Event& ev = d.ev;
+    const uint32_t stages = d.traits.stages;
+    if (d.traits.shadow) scene_.outline = true;
+    if (d.limited && d.limit.left > d.limit.right) return true;
     d.stride = d.map ? kMapStride : 24u + 12u * d.traits.nuv;
     if (d.vertexCount * d.stride > kVtxSize - 16) return true;
     if (!reserve(d.map ? 3072 : 2304, align16(d.vertex_bytes()))) {
@@ -755,16 +769,18 @@ bool Renderer::on_draw(const Event& ev) {
     d.vertexAddr = s.gpu + kVtxOff + s.vtxUsed;
     bool visible = true;
     if (d.map) visible = upload_map_vertices(s, d);
-    else upload_sprite_vertices(s, d);
+    else {
+        upload_sprite_vertices(s, d);
+        add_marks(d, nullptr);
+    }
     // Hidden draws count too: these numbers tell what kind of scene it is.
     if (d.map) ++scene_.mapDraws;
     if (stages >= 3) {
         ++scene_.multiStageDraws;
         ++stats_.multiStageDraws;
     }
-    if (!visible) return true;
+    if (!visible || !apply_limit(d)) return true;
 
-    if (d.traits.shadow) scene_.outline = true;
     ++stats_.shaderDraws[d.traits.shaderKind];
     g_render_last_stages.store(stages, std::memory_order_relaxed);
     g_render_last_shader.store(d.traits.shaderKind, std::memory_order_relaxed);

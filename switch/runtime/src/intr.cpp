@@ -7,6 +7,7 @@
 
 #include "fepor/port_hooks.h"
 #include "fepor/rt.h"
+#include "fepor/state.h"
 
 #ifdef __SWITCH__
 #include <switch.h>
@@ -129,6 +130,7 @@ constexpr uint64_t kIrqCheckNs = 200000ull;
 
 void intr_poll(fepor::Context* c) {
     Machine& m = machine();
+    if (__builtin_expect(g_state_request.load(std::memory_order_relaxed) != 0, 0)) state_try_load();
     const uint64_t now = now_ns();
     if (now - g_last_audio_pump >= kAudioPumpNs) {
         g_last_audio_pump = now;

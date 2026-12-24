@@ -31,6 +31,10 @@ struct DrawCall {
     int left = 0, top = 0, right = 0, bottom = 0;
     int pixelLeft = 0, pixelTop = 0, pixelRight = 0, pixelBottom = 0;
 
+    // The draw changes nothing outside this part, see alpha_area.cpp.
+    bool limited = false;
+    GuestBox limit;
+
     // Filled by upload_sprite_vertices() when every quad is a known kind of sprite.
     bool sharp = false;       // choose the sampler by the menu's settings, not by GX
     bool areaFilter = false;  // average the texels under a pixel
@@ -61,6 +65,9 @@ struct DrawCall {
     bool direct = false;  // one of the shaders for an exact formula
 };
 
+// Primitive type and vertex count for deko3d. False when nothing is left to draw.
+bool set_topology(DrawCall& d);
+
 // A draw with CPU vertices, seen as 2D quads.
 struct SpriteBatch {
     const GxTextureDesc* tex = nullptr;  // when the draw shows exactly one game texture
@@ -70,6 +77,7 @@ struct SpriteBatch {
     bool windows = false;                // may belong to a map window
     bool base = false;                   // part of a screen of the base
     bool place = false;                  // picture of a place in a cutscene, wider than 4:3
+    bool placeName = false;              // may belong to the name of that place
     bool sharpen = false;                // every quad is a known kind of sprite
     bool filler = false;                 // the tiles that fill a window
     SpriteHints hints;

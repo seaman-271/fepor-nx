@@ -64,10 +64,11 @@ void Renderer::note_picture_edges(const DrawCall& d) {
         n < 4 || n > 64)
         return;
     const float* viewport = d.st.viewport;
+    const float left = wide_ ? kNarrowLeft : 0.f, right = wide_ ? kNarrowRight : kGuestWidth;
     for (const GxVertex& v : d.ev.verts) {
         if (!(v.pos[3] > 0.00001f)) continue;
         const float x = viewport[0] + (0.5f + 0.5f * v.pos[0] / v.pos[3]) * viewport[2];
-        const unsigned side = near(x, kNarrowLeft, 2) ? 1u : near(x, kNarrowRight, 2) ? 2u : 0u;
+        const unsigned side = near(x, left, 2) ? 1u : near(x, right, 2) ? 2u : 0u;
         if (!side) continue;
         const float y = viewport[1] + (0.5f - 0.5f * v.pos[1] / v.pos[3]) * viewport[3];
         if (y < 4) scene_.pictureEdges |= side;  // some maps are taller than the screen and scroll
@@ -89,8 +90,19 @@ void Renderer::watch_battle_hud(const DrawCall& d, const GxTextureDesc* tex) {
         if (guest_box(v, d.st, 4, box) && box.top < 60.f) {
             scene_.hudAlpha = std::max(scene_.hudAlpha, color[3]);
             hudTop_ = 17.f;  // the frame; its fill and digits sit lower
+            // In 4:3 there is no room between the bars: the forecast goes to the bottom.
+            hudBelow_ = !wide_;
         }
     }
+    // In 4:3 the bars of a fight on the map stay where they are, see note_window().
+    if (!wide_ && scene_.mapDraws >= 32 && tex && is_texture(*tex, kGxCmpr, 272, 80) && guest_box(v, d.st, 4, box) &&
+        near(box.top, 278, 40) && (near(box.left, 32, 6) || near(box.left, 307, 6))) {
+        scene_.fightAlpha = std::max(scene_.fightAlpha, color[3]);
+        hudTop_ = box.bottom;
+        hudBelow_ = false;
+    }
+    // Down there it makes room for what somebody says.
+    if (!wide_ && tex && is_texture(*tex, kGxCmpr, 496, 152)) scene_.talkAlpha = std::max(scene_.talkAlpha, color[3]);
     // The experience bar takes the forecast's place when the fight is over.
     if (tex && is_texture(*tex, kGxCmpr, 304, 96)) scene_.expAlpha = std::max(scene_.expAlpha, color[3]);
     // The scene fades in and out under a black picture drawn over the bars.
@@ -111,10 +123,12 @@ void Renderer::describe_batch(const DrawCall& d, SpriteBatch& batch) {
     watch_battle_hud(d, tex);
 
     const bool simple2d = stages <= 2 && !st.perspective && (!maps || tex);
-    batch.base = (scene_.base || baseShown_) && d.flat() && d.st.viewport[2] > 1;
-    batch.battle = scene_.battleHud && simple2d;
+    // The convoy's tabs come before the shade that everything else of the preparations is drawn on.
+    const bool tabs = tex && st.z_mode == 0x17 && (is_texture(*tex, kGxC8, 768, 216) || is_texture(*tex, kGxCmpr, 192, 32));
+    batch.base = wide_ && (scene_.base || baseShown_ || (prepareShown_ && (scene_.shade || tabs))) && d.flat() && st.viewport[2] > 1;
+    batch.battle = wide_ && scene_.battleHud && simple2d;
     // A talk over a 3D scene (map or battle), not over a 4:3 backdrop.
-    batch.talk = !batch.base && scene_.mapDraws >= 32 && simple2d && st.viewport[2] > 1;
+    batch.talk = wide_ && !batch.base && scene_.mapDraws >= 32 && simple2d && st.viewport[2] > 1;
     batch.talkPanel = batch.talk && (!maps || is_texture(*tex, kGxCmpr, 496, 152));
     batch.windows = batch.talk && !scene_.battleHud && (scene_.windowCount || tex);
     if (!tex || st.perspective) return;
@@ -126,9 +140,11 @@ void Renderer::describe_batch(const DrawCall& d, SpriteBatch& batch) {
     batch.filler = format == kGxRgb5a3 && w == 8 && h == 24;
     const bool only2d = !scene_.mapDraws && !scene_.multiStageDraws;
     const bool scene3d = scene_.mapDraws && scene_.multiStageDraws;
-    batch.place = only2d && !batch.base && format == kGxCmpr && w > 608 && h == 448;
+    batch.place = wide_ && only2d && !batch.base && format == kGxCmpr && w > 608 && h == 448;
+    batch.placeName = wide_ && scene_.placePicture && only2d && simple2d;
     const bool photoFormat =
         format == kGxC4 || format == kGxC8 || format == kGxC14 || format == kGxRgba8 || format == kGxRgb5a3;
+    batch.hints.wide = wide_;
     batch.hints.unitScreen = only2d && (scene_.outline || statsShown_);
     batch.hints.font = format <= kGxIa8 && within(w, 32, 512) && within(h, 32, 512);
     batch.hints.popup = scene3d && photoFormat && within(w, 60, 512) && within(h, 56, 512);
@@ -287,6 +303,7 @@ void Renderer::note_window(const GuestBox& box, const GxVertex* v, const GxTextu
         add(WindowKind::FightBar, {2, 2, 2, 2}, shift);
         scene_.fightAlpha = std::max(scene_.fightAlpha, v->col[0][3]);
         hudTop_ = box.top + kFightBarDrop;
+        hudBelow_ = false;
     } else if (is(kGxRgba8, 184, 32)) {  // command name: already at the side
         add(WindowKind::Plain, {2, 2, 2, 2}, 0);
     } else if (is(kGxCmpr, 112, 8)) {  // menu or item list
@@ -310,12 +327,13 @@ void Renderer::note_window(const GuestBox& box, const GxVertex* v, const GxTextu
     } else if (is(kGxCmpr, 32, 40)) {
         // Place name: the right end comes first, then the rest leftwards.
         // It is at the bottom or, when the talk box there needs the room, at the top.
-        // On the right its edge lines up with that of the talk box.
+        // On the right its edge lines up with that of the talk box. On the left it
+        // starts further out over the picture of a place than over a 3D scene.
         const bool end = (box.top > 300.f || near(box.top, 52, 16)) && near(box.width(), 19.5f, 1.5f) && near(box.height(), 40, 2);
         const bool known = scene_.windowCount && scene_.windows[scene_.windowCount - 1].kind == WindowKind::PlaceName;
         if (end && !known)
             add(WindowKind::PlaceName, {230, 2, 3, 3},
-                box.right > kGuestCentre ? std::round(576.f - box.right) : kMoveLeft);
+                box.right > kGuestCentre ? std::round(576.f - box.right) : scene_.placePicture ? -24.f : kMoveLeft);
     }
 }
 
@@ -384,11 +402,11 @@ void Renderer::sharpen_quad(DrawCall& d, SpriteBatch& batch, const GxVertex* v, 
     // them. With an edge within the rasteriser's precision of a pixel centre,
     // neither covered a 1 px column. Grown by 1/16 px, the opaque base hides the rest.
     const bool base = tex.width == 192 && tex.height == 128;
-    batch.grow = kind == SpriteKind::Dialogue && count == 4 && !base;
+    batch.grow = (kind == SpriteKind::Dialogue || kind == SpriteKind::Face) && count == 4 && !base;
     if (batch.grow) ++grownTiles_;
     report_sprite(kind, rect, tex);
     if (batch.align) {
-        rect.align_pixels(native_grid(resIndex_), batch.cell.shift, d.st, v->pos[3]);
+        rect.align_pixels(grid(), batch.cell.shift, d.st, v->pos[3]);
         report_aligned(rect, tex);
     }
     batch.cell.clampUv = false;
@@ -407,11 +425,16 @@ void Renderer::prepare_quad(DrawCall& d, SpriteBatch& batch, size_t first, int c
     // The picture of a place in a cutscene. It is wider than the 4:3 screen and slides past it: enlarge it to 16:9.
     if (batch.place && count == 4 && guest_box(v, d.st, count, cell.box) && cell.box.left < kNarrowLeft + 2.f &&
         cell.box.right > kNarrowRight - 2.f && cell.box.width() > kNarrowWidth + 8.f && cell.box.top < 1.f &&
-        cell.box.bottom > kGuestHeight - 1.f)
+        cell.box.bottom > kGuestHeight - 1.f) {
         cell.fill = SpriteCell::Fill::Picture;
+        scene_.placePicture = true;
+    }
+    if (batch.placeName && count == 4 && (scene_.windowCount || is_texture(*batch.tex, kGxCmpr, 32, 40)) &&
+        guest_box(v, d.st, count, cell.box))
+        place_window_quad(cell, v, batch.tex);
     batch.grow = false;
     if (batch.sharpen) sharpen_quad(d, batch, v, count);
-    if (batch.filler) batch.align = count == 4 && batch.rect.align_filler(v, *batch.tex, native_grid(resIndex_), cell.shift, d.st);
+    if (batch.filler) batch.align = count == 4 && batch.rect.align_filler(v, *batch.tex, grid(), cell.shift, d.st);
     if (cell.clampUv) ++scene_.clampedCells;
     if (cell.shift < 0) {
         batch.shiftLeft = (int)cell.shift;
@@ -433,7 +456,7 @@ void Renderer::write_vertex(const DrawCall& d, const SpriteBatch& batch, const G
     if (batch.align)
         for (int j = 0; j < 2; ++j) pos[j] += rect.snap[j][v.pos[j] == rect.edge[j] ? 0 : 1];
     if (batch.grow) {
-        const NativeGrid grid = native_grid(resIndex_);
+        const NativeGrid grid = this->grid();
         const float x = 2.f * pos[3] * (kGuestWidth / grid.w) / (16.f * viewport[2]);
         const float y = 2.f * pos[3] * (kGuestHeight / grid.h) / (16.f * viewport[3]);
         pos[0] += v.pos[0] == rect.edge[0] ? -x : x;
@@ -504,7 +527,7 @@ void Renderer::upload_sprite_vertices(Slot& s, DrawCall& d) {
     const int shiftLeft = batch.shiftLeft ? batch.shiftLeft : batch.shiftRight;
     const int shiftRight = batch.shiftRight ? batch.shiftRight : batch.shiftLeft;
     if ((shiftLeft || shiftRight) && (d.left > 0 || d.right < 607)) {
-        const NativeGrid grid = native_grid(resIndex_);
+        const NativeGrid grid = this->grid();
         d.pixelLeft = grid.x(std::clamp(d.left + shiftLeft, 0, 607));
         d.pixelRight = grid.x(std::clamp(d.right + 1 + shiftRight, 1, 608)) - 1;
     }

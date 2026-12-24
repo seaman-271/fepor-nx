@@ -3,6 +3,7 @@
 // switch/Makefile. ThinLTO is split into its three parts so that the long one runs in parallel:
 //   compile every unit to bitcode, link the summaries, optimise every module, link.
 import { hex, patchDol, WIDE_SHA1 } from './disc.js';
+import { switchAspect } from './aspect.js';
 import { applyEdits } from './edits.js';
 import { elfToNro } from './nro.js';
 
@@ -105,23 +106,31 @@ export async function buildNro({ dol, kit, jobs, signal, report, verify = true }
   if (verify && (await hex('SHA-1', wide)) !== WIDE_SHA1) throw new Error('main.dol came out wrong after the 16:9 code');
   const boot = new Uint8Array(0x440);
   boot.set(new TextEncoder().encode('GFEE01'));
-  const lifted = await pool.run(
-    kit.recomp,
-    ['fepor-recomp', '--game', '/game', '--output', '/out', 'generate', '--runtime-dir', '/runtime'],
-    [['/game/sys/main.dol', wide], ['/game/sys/boot.bin', boot], ['/game/files/.keep', new Uint8Array(0)],
-      ['/runtime/.keep', new Uint8Array(0)]],
-    ['/out/generated/'],
-  );
-  const units = new Map([...lifted].map(([name, data]) => [name.slice('/out/generated/'.length), data]));
-  units.delete('CMakeLists.txt');
-  if (verify) await applyEdits(units, new TextDecoder().decode(files.get('/port_edits.txt')));
+  const translate = async (program) => {
+    const lifted = await pool.run(
+      kit.recomp,
+      ['fepor-recomp', '--game', '/game', '--output', '/out', 'generate', '--runtime-dir', '/runtime'],
+      [['/game/sys/main.dol', program], ['/game/sys/boot.bin', boot], ['/game/files/.keep', new Uint8Array(0)],
+        ['/runtime/.keep', new Uint8Array(0)]],
+      ['/out/generated/'],
+    );
+    const units = new Map([...lifted].map(([name, data]) => [name.slice('/out/generated/'.length), data]));
+    units.delete('CMakeLists.txt');
+    return units;
+  };
+  const units = await translate(wide);
+  if (verify) {
+    await applyEdits(units, new TextDecoder().decode(files.get('/port_edits.txt')));
+    // The game without the 16:9 code, for the 4:3 picture.
+    switchAspect(await translate(dol), units);
+  }
   for (const [name, data] of await trim(new Map(pick(units, (name) => /^unit_\d+\.cpp$/.test(name))), signal)) units.set(name, data);
   report('translate', 1);
 
   // Compile. functions.h goes along with every unit.
   const objects = new Map(pick(files, (name) => name.startsWith('/obj/')));
   const headers = pick(files, (name) => /^\/(usr\/)?include\//.test(name));
-  const shared = ['/gen/functions.h', units.get('functions.h')];
+  const shared = [['/gen/functions.h', units.get('functions.h')], ['/fepor.profdata', files.get('/fepor.profdata')]];
   const sources = [...units].filter(([name]) => name.endsWith('.cpp'));
   report('compile', 0, `0 of ${sources.length}`);
   await pool.all(
@@ -130,7 +139,7 @@ export async function buildNro({ dol, kit, jobs, signal, report, verify = true }
       return {
         module: kit.llvm,
         args: ['clang', ...info.compile, '-c', `/gen/${name}`, '-o', object],
-        files: () => [...headers, shared, [`/gen/${name}`, data]],
+        files: () => [...headers, ...shared, [`/gen/${name}`, data]],
         want: [object],
         weight: data.length,
         accept: (out) => objects.set(object, out.get(object)),

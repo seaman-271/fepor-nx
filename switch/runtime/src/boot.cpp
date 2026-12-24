@@ -7,11 +7,15 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 
+#include "fepor/port_hooks.h"
 #include "fepor/rt.h"
+
+bool fepor::wide_screen = true;
 
 namespace fepor::rt {
 namespace {
@@ -170,6 +174,106 @@ bool Disc::sys_file(const char* name, std::vector<uint8_t>& out, std::string* er
     return fail(err, std::string("unknown system file ") + name);
 }
 
+namespace {
+// Based on the community's widescreen code, which makes the 2D picture 812 units
+// wide and so 5% too wide on screen. 4:3 to 16:9 is 640 x 4/3 = 853.3 units,
+// from -101.3 to 752, centred on the game's 304. Elements at the sides move.
+constexpr struct WideWord {
+    uint32_t addr, oldValue, value;
+    bool check;
+} kWideWords[] = {
+    {0x80007b48u, 0x481faff5u, 0x4bffc0b9u, true}, {0x80007ffcu, 0x481fab41u, 0x4bffbc05u, true},
+    {0x80008378u, 0x481fa7c5u, 0x4bffb889u, true}, {0x80008724u, 0x481fa419u, 0x4bffb4ddu, true},
+    {0x80008a94u, 0x481fa0a9u, 0x4bffb16du, true}, {0x8004ddc8u, 0x7c7f1b78u, 0x3be0ffffu, true},
+    {0x80056b38u, 0xc02285a8u, 0xc022b4a0u, true}, {0x800683fcu, 0xec010024u, 0xc002b398u, true},
+    {0x800723d4u, 0x38600190u, 0x386001e9u, true}, {0x8007cb74u, 0xc02288b8u, 0xc022b4a0u, true},
+    {0x8007cb7cu, 0xfc600890u, 0xc06288b8u, true}, {0x8007cb80u, 0xfc800890u, 0xfc801890u, true},
+    {0x8007cbe0u, 0xc02288b8u, 0xc022b4a0u, true}, {0x800854ccu, 0xc02288b8u, 0xc022b4a0u, true},
+    {0x80085538u, 0xc02288b8u, 0xc022b4a0u, true}, {0x8008f42cu, 0x7c7c1b78u, 0x3b801000u, true},
+    {0x8009a714u, 0xc0428c84u, 0xc042b4a0u, true}, {0x8009a808u, 0xc0428c84u, 0xc042b4a0u, true},
+    {0x800a60d0u, 0x20860260u, 0x38c001e8u, true}, {0x800a60d8u, 0x5484f87eu, 0x38800040u, true},
+    {0x800a82d4u, 0xc0229000u, 0xc022b4a0u, true}, {0x800a82dcu, 0xfc400890u, 0xc0429000u, true},
+    {0x800aeac8u, 0xc022911cu, 0xc022b4a0u, true}, {0x800aeb28u, 0xc022911cu, 0xc022b4a0u, true},
+    {0x800b8bc4u, 0x7c791b78u, 0x3b230065u, true}, {0x800b8cccu, 0x7c7a1b78u, 0x3b43ffa7u, true},
+    {0x800c6134u, 0x4813ca09u, 0x4bf3dacdu, true}, {0x800c64b0u, 0x4813c68du, 0x4bf3d751u, true},
+    {0x800c6818u, 0x4813c325u, 0x4bf3d3e9u, true}, {0x800c6f14u, 0x4813bc29u, 0x4bf3ccedu, true},
+    {0x800e27bcu, 0xc0229388u, 0xc022b4a0u, true}, {0x800e27ccu, 0xfc400890u, 0xc0429388u, true},
+    {0x800e27d4u, 0xc082938cu, 0xc082b4a4u, true}, {0x8010a378u, 0xa87f000cu, 0x4bef9894u, true},
+    {0x8011a35cu, 0x38e00260u, 0x38e0ff9au, true}, {0x8011a37cu, 0xb13f000au, 0xb0ff000au, true},
+    {0x8011a384u, 0xb0ff000eu, 0xb09f000eu, true}, {0x8011a394u, 0xb0ff0016u, 0xb09f0016u, true},
+    {0x801257bcu, 0xc02297acu, 0xc022b4a0u, true}, {0x801257c4u, 0xfc400890u, 0xc04297acu, true},
+    {0x801257c8u, 0xc08297a8u, 0xc082b4a4u, true}, {0x801328b0u, 0x3860017cu, 0x386001e1u, true},
+    {0x80142f34u, 0xb01d0114u, 0x4bec0cf0u, true}, {0x80165670u, 0x38600000u, 0x3860ff9au, true},
+    {0x80165674u, 0xa8bf000eu, 0x38a00358u, true}, {0x8016e104u, 0xc0229ed4u, 0xc022b4a0u, true},
+    {0x8016e10cu, 0xfc400890u, 0xc0429ed4u, true}, {0x8018e71cu, 0xc022a240u, 0xc022b4a0u, true},
+    {0x8018e724u, 0xfc600890u, 0xc062a240u, true}, {0x8018e728u, 0xfc800890u, 0xfc801890u, true},
+    {0x8018e788u, 0xc022a240u, 0xc022b4a0u, true}, {0x80190b40u, 0x3884fffeu, 0x3884ffc3u, true},
+    {0x801b4444u, 0xc022a564u, 0xc022b4a0u, true}, {0x801b4448u, 0xfc400890u, 0xc042a564u, true},
+    {0x801b444cu, 0xfc600890u, 0xfc601090u, true}, {0x801b4450u, 0xfc800890u, 0xfc801090u, true},
+    {0x801eb9ecu, 0x38e00260u, 0x38e0ff9au, true}, {0x801eba0cu, 0xb13f000au, 0xb0ff000au, true},
+    {0x801eba14u, 0xb0ff000eu, 0xb09f000eu, true}, {0x801eba24u, 0xb0ff0016u, 0xb09f0016u, true},
+    {0x80236bb4u, 0xc882b4a0u, 0xc882b508u, true}, {0x80369138u, 0x44180000u, 0x44555555u, true},
+    {0x80369420u, 0x44180000u, 0x44555555u, true}, {0x803697a4u, 0x43fa0000u, 0x44104000u, true},
+    {0x803697a8u, 0x43d80000u, 0x43fd8000u, true}, {0x80369b6cu, 0x44180000u, 0x44555555u, true},
+    {0x80369c9cu, 0x44200000u, 0x44555555u, true}, {0x8036ab24u, 0x44180000u, 0x44555555u, true},
+    {0x8036ad98u, 0x441d8000u, 0x443e0000u, true}, {0x8036adb8u, 0x43ce0000u, 0x44004000u, true},
+    {0x8036add8u, 0x44180000u, 0x44555555u, true}, {0x8036b0fcu, 0x44180000u, 0x44555555u, true},
+    {0x8036c000u, 0x41700000u, 0xc2caaaabu, true}, {0x8036c004u, 0x00000000u, 0x443c0000u, true},
+    {0x80003c00u, 0x00000000u, 0xc062b4a0u, true}, {0x80003c04u, 0x00000000u, 0xc082b4a4u, true},
+    {0x80003c08u, 0x00000000u, 0x481fef34u, true}, {0x80003c0cu, 0x00000000u, 0xa87f000cu, true},
+    {0x80003c10u, 0x00000000u, 0x28030260u, true}, {0x80003c14u, 0x00000000u, 0x4082000cu, true},
+    {0x80003c18u, 0x00000000u, 0x3800ff9au, true}, {0x80003c1cu, 0x00000000u, 0x38600358u, true},
+    {0x80003c20u, 0x00000000u, 0x4810675cu, true}, {0x80003c24u, 0x00000000u, 0x38e70059u, true},
+    {0x80003c28u, 0x00000000u, 0x39800010u, true}, {0x80003c2cu, 0x00000000u, 0xb19d0114u, true},
+    {0x80003c30u, 0x00000000u, 0x4813f308u, true}, {0x80056ba4u, 0xc02285a8u, 0xc022b4a0u, true},
+    {0x80056ba8u, 0xfc400890u, 0xc04285a8u, true}, {0x80056bacu, 0xfc600890u, 0xfc601090u, true},
+    {0x80056bb0u, 0xfc800890u, 0xfc801890u, true},
+};
+
+// The generated code asks wide_screen. The words in memory are for the constants in it, and
+// for the interpreter that finishes the functions of a save state (interp.cpp).
+void write_aspect(Machine& m) {
+    for (const WideWord& w : kWideWords) m.write_u32(w.addr, wide_screen ? w.value : w.oldValue);
+}
+
+// Windows that are open in a save state from the other layout: the game works out their place
+// once, when they open.
+void move_open_windows(Machine& m) {
+    constexpr uint32_t kProcesses = 0x802a0000u, kProcessesEnd = 0x802b0000u;
+    constexpr uint32_t kTerrainInfo = 0x80289eb8u, kPopup = 0x80297ff8u;  // scripts of the processes
+    constexpr uint32_t kWideLeft = 0xc2caaaabu;                          // -101.33f, the left edge in 16:9
+    for (uint32_t at = kProcesses; at < kProcessesEnd; at += 4) {
+        const uint32_t script = m.read_u32(at);
+        if (script == kTerrainInfo) {  // terrain, goal and turn: how far they have slid in
+            const uint32_t left = m.read_u32(at + 0x30);
+            if (left == 0 || left == kWideLeft) m.write_u32(at + 0x30, wide_screen ? kWideLeft : 0);
+        } else if (script == kPopup) {  // the notice at the top right (801328a4)
+            const uint32_t place = m.read_u32(at + 0x3c);
+            if (place == 0x01e10050u || place == 0x017c0050u)
+                m.write_u32(at + 0x3c, wide_screen ? 0x01e10050u : 0x017c0050u);
+        }
+    }
+    // The dark sheets behind menus (8011a2fc, 801eb98c): left/top, right/bottom, size.
+    constexpr uint32_t kSheet = 0x802921e0u;
+    for (uint32_t at = 0x80370000u; at < 0x817e0000u; at += 4) {
+        if (m.read_u32(at) != kSheet) continue;
+        const uint32_t left = m.read_u32(at + 0x8) & 0xffffu, right = m.read_u32(at + 0xc) & 0xffffu;
+        const bool wasWide = left == 0xff9au && right == 0x316u, wasNarrow = left == 0 && right == 0x260u;
+        if (wasWide == wide_screen || !(wasWide || wasNarrow)) continue;
+        m.write_u32(at + 0x8, (m.read_u32(at + 0x8) & 0xffff0000u) | (wide_screen ? 0xff9au : 0u));
+        m.write_u32(at + 0xc, wide_screen ? 0x316u : 0x260u);
+        m.write_u32(at + 0x14, (m.read_u32(at + 0x14) & 0xffff0000u) | (wide_screen ? 0x316u : 0x260u));
+    }
+}
+}  // namespace
+
+std::atomic<bool> g_wide_wanted{true};
+
+void aspect_after_state() {
+    write_aspect(machine());
+    move_open_windows(machine());
+}
+
 bool boot_machine(Machine& m, Disc& disc, uint32_t* entry, std::string* err) {
     std::vector<uint8_t> dol, boot, bi2, fst;
     if (!disc.sys_file("main.dol", dol, err)) return false;
@@ -191,64 +295,11 @@ bool boot_machine(Machine& m, Disc& disc, uint32_t* entry, std::string* err) {
     }
     // Same GFEE01 revision as the generated wide code. Validate before applying.
     if (disc.game_id() != "GFEE01") return fail(err, "Wide build requires GFEE01");
-    // Based on the community's widescreen code, which makes the 2D picture 812 units
-    // wide and so 5% too wide on screen. 4:3 to 16:9 is 640 x 4/3 = 853.3 units,
-    // from -101.3 to 752, centred on the game's 304. Elements at the sides move.
-    static constexpr struct WideWord {
-        uint32_t addr, oldValue, value;
-        bool check;
-    } wideWords[] = {
-        {0x80007b48u, 0x481faff5u, 0x4bffc0b9u, true}, {0x80007ffcu, 0x481fab41u, 0x4bffbc05u, true},
-        {0x80008378u, 0x481fa7c5u, 0x4bffb889u, true}, {0x80008724u, 0x481fa419u, 0x4bffb4ddu, true},
-        {0x80008a94u, 0x481fa0a9u, 0x4bffb16du, true}, {0x8004ddc8u, 0x7c7f1b78u, 0x3be0ffffu, true},
-        {0x80056b38u, 0xc02285a8u, 0xc022b4a0u, true}, {0x800683fcu, 0xec010024u, 0xc002b398u, true},
-        {0x800723d4u, 0x38600190u, 0x386001e9u, true}, {0x8007cb74u, 0xc02288b8u, 0xc022b4a0u, true},
-        {0x8007cb7cu, 0xfc600890u, 0xc06288b8u, true}, {0x8007cb80u, 0xfc800890u, 0xfc801890u, true},
-        {0x8007cbe0u, 0xc02288b8u, 0xc022b4a0u, true}, {0x800854ccu, 0xc02288b8u, 0xc022b4a0u, true},
-        {0x80085538u, 0xc02288b8u, 0xc022b4a0u, true}, {0x8008f42cu, 0x7c7c1b78u, 0x3b801000u, true},
-        {0x8009a714u, 0xc0428c84u, 0xc042b4a0u, true}, {0x8009a808u, 0xc0428c84u, 0xc042b4a0u, true},
-        {0x800a60d0u, 0x20860260u, 0x38c001e8u, true}, {0x800a60d8u, 0x5484f87eu, 0x38800040u, true},
-        {0x800a82d4u, 0xc0229000u, 0xc022b4a0u, true}, {0x800a82dcu, 0xfc400890u, 0xc0429000u, true},
-        {0x800aeac8u, 0xc022911cu, 0xc022b4a0u, true}, {0x800aeb28u, 0xc022911cu, 0xc022b4a0u, true},
-        {0x800b8bc4u, 0x7c791b78u, 0x3b230065u, true}, {0x800b8cccu, 0x7c7a1b78u, 0x3b43ffa7u, true},
-        {0x800c6134u, 0x4813ca09u, 0x4bf3dacdu, true}, {0x800c64b0u, 0x4813c68du, 0x4bf3d751u, true},
-        {0x800c6818u, 0x4813c325u, 0x4bf3d3e9u, true}, {0x800c6f14u, 0x4813bc29u, 0x4bf3ccedu, true},
-        {0x800e27bcu, 0xc0229388u, 0xc022b4a0u, true}, {0x800e27ccu, 0xfc400890u, 0xc0429388u, true},
-        {0x800e27d4u, 0xc082938cu, 0xc082b4a4u, true}, {0x8010a378u, 0xa87f000cu, 0x4bef9894u, true},
-        {0x8011a35cu, 0x38e00260u, 0x38e0ff9au, true}, {0x8011a37cu, 0xb13f000au, 0xb0ff000au, true},
-        {0x8011a384u, 0xb0ff000eu, 0xb09f000eu, true}, {0x8011a394u, 0xb0ff0016u, 0xb09f0016u, true},
-        {0x801257bcu, 0xc02297acu, 0xc022b4a0u, true}, {0x801257c4u, 0xfc400890u, 0xc04297acu, true},
-        {0x801257c8u, 0xc08297a8u, 0xc082b4a4u, true}, {0x801328b0u, 0x3860017cu, 0x386001e1u, true},
-        {0x80142f34u, 0xb01d0114u, 0x4bec0cf0u, true}, {0x80165670u, 0x38600000u, 0x3860ff9au, true},
-        {0x80165674u, 0xa8bf000eu, 0x38a00358u, true}, {0x8016e104u, 0xc0229ed4u, 0xc022b4a0u, true},
-        {0x8016e10cu, 0xfc400890u, 0xc0429ed4u, true}, {0x8018e71cu, 0xc022a240u, 0xc022b4a0u, true},
-        {0x8018e724u, 0xfc600890u, 0xc062a240u, true}, {0x8018e728u, 0xfc800890u, 0xfc801890u, true},
-        {0x8018e788u, 0xc022a240u, 0xc022b4a0u, true}, {0x80190b40u, 0x3884fffeu, 0x3884ffc3u, true},
-        {0x801b4444u, 0xc022a564u, 0xc022b4a0u, true}, {0x801b4448u, 0xfc400890u, 0xc042a564u, true},
-        {0x801b444cu, 0xfc600890u, 0xfc601090u, true}, {0x801b4450u, 0xfc800890u, 0xfc801090u, true},
-        {0x801eb9ecu, 0x38e00260u, 0x38e0ff9au, true}, {0x801eba0cu, 0xb13f000au, 0xb0ff000au, true},
-        {0x801eba14u, 0xb0ff000eu, 0xb09f000eu, true}, {0x801eba24u, 0xb0ff0016u, 0xb09f0016u, true},
-        {0x80236bb4u, 0xc882b4a0u, 0xc882b508u, true}, {0x80369138u, 0x44180000u, 0x44555555u, true},
-        {0x80369420u, 0x44180000u, 0x44555555u, true}, {0x803697a4u, 0x43fa0000u, 0x44104000u, true},
-        {0x803697a8u, 0x43d80000u, 0x43fd8000u, true}, {0x80369b6cu, 0x44180000u, 0x44555555u, true},
-        {0x80369c9cu, 0x44200000u, 0x44555555u, true}, {0x8036ab24u, 0x44180000u, 0x44555555u, true},
-        {0x8036ad98u, 0x441d8000u, 0x443e0000u, true}, {0x8036adb8u, 0x43ce0000u, 0x44004000u, true},
-        {0x8036add8u, 0x44180000u, 0x44555555u, true}, {0x8036b0fcu, 0x44180000u, 0x44555555u, true},
-        {0x8036c000u, 0x41700000u, 0xc2caaaabu, true}, {0x8036c004u, 0x00000000u, 0x443c0000u, true},
-        {0x80003c00u, 0x00000000u, 0xc062b4a0u, true}, {0x80003c04u, 0x00000000u, 0xc082b4a4u, true},
-        {0x80003c08u, 0x00000000u, 0x481fef34u, true}, {0x80003c0cu, 0x00000000u, 0xa87f000cu, true},
-        {0x80003c10u, 0x00000000u, 0x28030260u, true}, {0x80003c14u, 0x00000000u, 0x4082000cu, true},
-        {0x80003c18u, 0x00000000u, 0x3800ff9au, true}, {0x80003c1cu, 0x00000000u, 0x38600358u, true},
-        {0x80003c20u, 0x00000000u, 0x4810675cu, true}, {0x80003c24u, 0x00000000u, 0x38e70059u, true},
-        {0x80003c28u, 0x00000000u, 0x39800010u, true}, {0x80003c2cu, 0x00000000u, 0xb19d0114u, true},
-        {0x80003c30u, 0x00000000u, 0x4813f308u, true}, {0x80056ba4u, 0xc02285a8u, 0xc022b4a0u, true},
-        {0x80056ba8u, 0xfc400890u, 0xc04285a8u, true}, {0x80056bacu, 0xfc600890u, 0xfc601090u, true},
-        {0x80056bb0u, 0xfc800890u, 0xfc801890u, true},
-    };
-    for (const auto& w : wideWords)
+    for (const WideWord& w : kWideWords)
         if (w.check && m.read_u32(w.addr) != w.oldValue) return fail(err, "Wrong disc revision for native widescreen");
-    for (const auto& w : wideWords) m.write_u32(w.addr, w.value);
-    log_printf("wide: GFEE01 camera and UI patch active\n");
+    wide_screen = g_wide_wanted.load(std::memory_order_relaxed);
+    write_aspect(m);
+    log_printf("wide: %s\n", wide_screen ? "16:9" : "4:3, without the widescreen patch");
     // BSS (h+0xD8/h+0xDC) is already zero: MEM1 starts zeroed and was never used
     // (reboot_machine() clears it).
 

@@ -14,6 +14,8 @@
 #include <string>
 
 #include "fepor/rt.h"
+#include "fepor/state.h"
+#include "interp.h"
 
 extern "C" int nxthp_decode(const void* file, int file_len, void* tileY, void* tileU, void* tileV, int* out_w,
                             int* out_h);
@@ -264,6 +266,7 @@ extern "C" void fepor_hle_OSSaveContext(fepor::Context* c) {
     }
     sched_set_last_save(sched_current(), ctx);
     c->r[3] = 0;
+    if (__builtin_expect(g_state_request.load(std::memory_order_relaxed) != 0, 0)) state_try_save(*c);
 }
 
 extern "C" void fepor_hle_OSLoadContext(fepor::Context* c) {
@@ -315,6 +318,7 @@ extern "C" void fepor_hle_OSLoadContext(fepor::Context* c) {
         load_cpu_sprs(nc.get());
         const uint32_t entry = m.read_u32(target + kOffSrr0);
         alive = sched_spawn_and_switch(me, token, std::move(nc), [entry](fepor::Context* cp) {
+            sched_set_entry(entry);
             fepor::HostFn f = abi_find_function(entry);
             if (!f) {
                 abi_die_str(fmt("new thread entry 0x%08x (context) has no generated function", entry));
@@ -346,6 +350,7 @@ extern "C" void fepor_hle_OSLoadContext(fepor::Context* c) {
 namespace fepor::rt {
 namespace {
 std::jmp_buf g_restart;
+enum { kReset = 1, kLoadState = 2 };
 uint32_t (*g_reboot)() = nullptr;
 }  // namespace
 
@@ -356,7 +361,8 @@ void guest_run(uint32_t start, uint32_t (*reboot)()) {
     // The game jumps back here from whichever guest thread asked for the reset.
     // Its other stacks are never entered again; sched_init() frees them. Guest
     // frames own no host resources, so nothing is lost by skipping them.
-    if (setjmp(g_restart) != 0) {
+    const int why = setjmp(g_restart);
+    if (why == kReset) {
         entry = g_reboot();
         if (entry == 0) die("soft reset: the game could not be started again");
     }
@@ -365,11 +371,36 @@ void guest_run(uint32_t start, uint32_t (*reboot)()) {
     ctx.ram = machine().ram_ptr();
     ctx.spr[287] = 0x00083214u;  // Gekko PVR
     sched_init(&ctx);
+    if (why == kLoadState) state_enter();
+    sched_set_entry(entry);
     fepor::HostFn f = abi_find_function(entry);
     if (!f) die("entry point %08x has no generated function", entry);
     hle_run(f, &ctx);
     if (sched_unwinding()) sched_serve_boot();
     log_printf("guest: the entry point %08x returned\n", entry);
+}
+
+void guest_leave_for_state() { std::longjmp(g_restart, kLoadState); }
+
+// A thread of a save state gets its first turn: go on where it stopped, in the
+// original instructions until its calls in progress are done.
+void resume_saved(const SavedThread& t, fepor::Context* c) {
+    if (t.after_irq) {  // the idle thread, see sched_export()
+        const ParkToken token = sched_woken_as(sched_current());
+        restore(c, token.ctx);
+        load_cpu_sprs(c);
+        c->r[1] = (machine().read_u32(token.ctx + 0x304) - 8) & ~7u;  // OSThread.stackBase
+        c->spr[kSprHleStatus] = 0;
+        abi_find_function(t.entry)(*c);
+        return;
+    }
+    if (!t.running) {
+        const ParkToken token = sched_woken_as(sched_current());
+        restore(c, token.ctx);
+        load_cpu_sprs(c);
+        c->spr[kSprHleStatus] = 0;
+    }
+    interpret(*c, c->lr);
 }
 
 void request_soft_reset() {
@@ -383,7 +414,7 @@ extern "C" void fepor_os_reset(fepor::Context* c) {
     using namespace fepor::rt;
     if (!g_reboot) die("OSResetSystem(%u, %#x) from %08x", c->r[3], c->r[4], c->lr);
     log_printf("guest: soft reset (code %#x)\n", c->r[4]);
-    std::longjmp(g_restart, 1);
+    std::longjmp(g_restart, kReset);
 }
 
 // Native replacement for the guest THPVideoDecode (0x8023C56C, Dolphin SDK THP

@@ -6,16 +6,37 @@
 
 namespace fepor {
 
+// ---- Widescreen (boot.cpp)
+
+/// Whether the game lays its pictures out for 16:9. Every line that the widescreen
+/// patch changed asks this (tools/aspect_switch.py). Set when the game starts.
+extern bool wide_screen;
+namespace rt {
+/// The memory now comes from a save state, maybe one made in the other layout.
+void aspect_after_state();
+}  // namespace rt
+
 // ---- Enemy range (enemy_range.cpp)
 
-void enemy_ranges_draw(Context& c);  // when the map draws the area of marked enemies (80049e24)
-void enemy_ranges_changed();         // when the game has updated its map of units (8002297c)
+/// Before the map draws the area of marked enemies (80049e24). True: it is drawn.
+bool enemy_ranges_draw(Context& c);
+/// Called by the same function before its loop over the map: draws the marked tiles, all that
+/// share a picture at once. `pictures` is the address of its 16 texture objects. False: not done.
+bool marked_tiles_draw(Context& c, uint32_t pictures);
+/// When the map draws the marks over a unit (8004d3a4): the state bit of a marked enemy, or 0.
+uint32_t enemy_range_mark(const uint8_t* ram, uint32_t unit);
+void enemy_ranges_changed(const Context& c);  // when the game updates its map of units (8002297c)
 
 // ---- Waiting (intr.cpp)
 
 /// Called by the game's idle thread (800b50e4), which never stops: sleep a moment
 /// when the whole game waits, instead of keeping the CPU busy.
 void rest(const Context& c);
+
+// ---- Frame pacing (in the generated unit of the game's main loop, 8006dfd8)
+
+/// At the end of a frame: whether it still waits for the display.
+bool frame_pace(uint8_t* ram, uint32_t flags, uint32_t startCount, uint32_t now);
 
 // ---- Packed files (native.cpp)
 

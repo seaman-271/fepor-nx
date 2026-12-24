@@ -12,10 +12,18 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <cstdarg>
 #include <mutex>
 #include <thread>
 #include <unistd.h>
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
+
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
 
 namespace fepor::rt {
 
@@ -108,6 +116,31 @@ void write_all(const char* p, size_t len) {
     }
 }
 
+// Time of day for the start of a line. The clock is asked once, the rest is counted.
+size_t log_time(char (&out)[24]) {
+    static const uint64_t since = profile_ns();
+    static const uint64_t day_ms = [] {
+        const auto now = std::chrono::system_clock::now();
+        const std::time_t t = std::chrono::system_clock::to_time_t(now);
+        std::tm local{};
+#ifdef __SWITCH__
+        TimeCalendarTime calendar;
+        TimeCalendarAdditionalInfo info;
+        const std::time_t here =
+            R_SUCCEEDED(timeToCalendarTimeWithMyRule((u64)t, &calendar, &info)) ? t + info.offset : t;
+        gmtime_r(&here, &local);
+#else
+        localtime_r(&t, &local);
+#endif
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000;
+        return (uint64_t)((local.tm_hour * 60 + local.tm_min) * 60 + local.tm_sec) * 1000 + (uint64_t)ms;
+    }();
+    const uint64_t ms = (day_ms + (profile_ns() - since) / 1000000) % 86400000;
+    const unsigned s = (unsigned)(ms / 1000);
+    return (size_t)std::snprintf(out, sizeof out, "[%02u:%02u:%02u.%03u] ", s / 3600, s / 60 % 60, s % 60,
+                                 (unsigned)(ms % 1000));
+}
+
 bool log_append(const char* p, size_t len) {
     std::lock_guard<std::mutex> lk(g_log_mutex);
     const uint64_t head = g_log_head.load(std::memory_order_relaxed);
@@ -189,13 +222,15 @@ void log_async_start() {
 
 void log_printf(const char* fmt, ...) {
     static std::mutex mu;
-    char buf[1024];
+    char buf[1048], stamp[24];
+    const size_t at = log_time(stamp), room = sizeof buf - at;
+    std::memcpy(buf, stamp, at);
     va_list ap;
     va_start(ap, fmt);
-    const int n = std::vsnprintf(buf, sizeof buf, fmt, ap);
+    const int n = std::vsnprintf(buf + at, room, fmt, ap);
     va_end(ap);
     if (n <= 0) return;
-    const size_t len = (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1;
+    const size_t len = at + ((size_t)n < room ? (size_t)n : room - 1);
     if (g_log_async.load(std::memory_order_acquire)) {
         log_append(buf, len);
         return;

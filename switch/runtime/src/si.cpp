@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "fepor/rt.h"
+#include "fepor/state_io.h"
 
 namespace fepor::rt {
 namespace {
@@ -448,6 +449,11 @@ void Si::set_pad(const PadState& p) {
 }
 
 void Si::retrace(uint64_t frame) { impl_->retrace(frame); }
+
+void Si::state(StateIo& io) {
+    Impl& s = *impl_;
+    io(s.regs, s.buf, s.poll, s.csr, s.sr);
+}
 
 bool Si::interrupt_pending() const {
     const uint32_t csr = impl_->csr;

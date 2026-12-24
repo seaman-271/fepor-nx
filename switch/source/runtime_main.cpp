@@ -326,6 +326,7 @@ uint32_t reboot() {
     Machine& m = fepor::rt::machine();
     uint32_t entry = 0;
     std::string err;
+    fepor::rt::g_wide_wanted = fepor_nx::menu_state().aspect.load() == 0;
     if (!fepor::rt::reboot_machine(m, g_disc, &entry, &err)) {
         fepor::rt::log_printf("boot: %s\n", err.c_str());
         return 0;
@@ -459,6 +460,7 @@ int main(int, char**) {
     m.hw.set_audio_sink(&audio);
 
     uint32_t entry = 0;
+    fepor::rt::g_wide_wanted = fepor_nx::menu_state().aspect.load() == 0;
     if (!fepor::rt::boot_machine(m, g_disc, &entry, &err)) {
         fepor::rt::log_printf("boot: %s\n", err.c_str());
         console_message("The disc image could not be booted.", "See logs/game.log on the SD card.");

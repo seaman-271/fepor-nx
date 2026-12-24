@@ -9,6 +9,7 @@ namespace fepor_nx {
 
 void menu_action(int move, int change, bool accept);
 void menu_tab(int step);  // L and R
+void menu_state_key(bool save);  // X: save, Y: delete, in the States tab
 void menu_texture(unsigned char*, unsigned, unsigned, int);
 struct MenuState {
     std::atomic<int> text{0}, ui{0}, counter{0}, custom{0}, row{0};
@@ -18,14 +19,14 @@ struct MenuState {
     std::atomic<int> chunk{1};      // settings.ini "chunk" (1 chunked submission, 0 end of frame)
     std::atomic<int> spec{1};       // settings.ini "spec" (1 specialised TEV shaders, 0 generic)
     std::atomic<int> docked{0};     // 1080p picture on the handheld screen
+    std::atomic<int> aspect{0};     // 0 16:9, 1 the original 4:3 without any widescreen change
     std::atomic<int> movie{0};      // movies at 0 original 4:3, 1 stretched, 2 zoomed
     std::atomic<int> film{1};       // remove the movies' interlacing lines (movie_film.h)
     std::atomic<int> skiplogos{0};  // applied to the guest at boot
     std::atomic<int> menuhold{1};   // Minus opens the menu 0 when pressed, 1 when held
-    std::atomic<int> spells{1};     // pictures in between while the game runs at 30 steps per second
     std::atomic<int> smaa{0};       // smooth the edges of the 3D scene (render_effects.cpp)
     std::atomic<int> aniso{2};      // anisotropic filtering: 0 off, then 2, 4, 8 and 16 samples
-    std::atomic<int> crt{0};        // 1 scanlines, 2 with curved glass and phosphor stripes
+    std::atomic<int> crt{0};        // scanlines, phosphor stripes and glow
     std::atomic<int> border{1};     // stone borders beside 4:3 scenes
     std::atomic<int> forecast{1};   // hit, damage and crit in battle scenes
     std::atomic<bool> confirm{false}, save{false};
@@ -51,8 +52,8 @@ const char* resolution_label(int index);  // "480P", "720P", "1080P"
 struct MenuImage {
     int w, h;
 };
-constexpr int kMenuMaxW = 1050;
-constexpr int kMenuMaxH = 870;
+constexpr int kMenuMaxW = 1380;
+constexpr int kMenuMaxH = 930;
 MenuImage menu_render(uint8_t* pixels, bool open, bool big, bool docked);
 
 }  // namespace fepor_nx

@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { switchAspect } from '../lib/aspect.js';
 import { patchDol, readDol, UserError } from '../lib/disc.js';
 import { applyEdits, applyOps, parseEdits } from '../lib/edits.js';
 import { trimCalls } from '../lib/trim.js';
@@ -81,6 +82,31 @@ test('the real edit list parses', () => {
       if (op === '+') assert.equal(block.length, +args.split(' ')[1]);
     }
   }
+});
+
+test('16:9 or 4:3: same result as tools/aspect_switch.py', () => {
+  const tool = readFileSync(join(root, 'tools/aspect_switch.py'), 'utf8');
+  const patched = /PATCHED = """([\s\S]*?)"""/.exec(tool)[1].split(/\s+/);
+  const made = (name, body) => `void f_${name}(Context& __restrict c) {\n${body.map((l) => `    ${l}\n`).join('')}}\n`;
+  const code = (wide) => ['#include "fepor/ppc.h"', '#include "functions.h"',
+    ...patched.map((name, i) => made(name, ['r[3] = 0x1u;', `r[4] = ${wide ? '0x358u' : '0x260u'};`,
+      ...(i % 2 ? ['r[5] = r[4];'] : []), `f[1] = ${wide};`, 'return;'])),
+    made('80003c00', ['f[3] = fill(ldfs(m, (r[2] + 0xffffb4a0u)));', 'f[4] = fill(ldfs(m, (r[2] + 0xffffb4a4u)));', 'return;']),
+    made('80003c0c', ['cr[0] = cmp_u(r[3], 608u, xer.so);', 'if (!cr[0].eq) {', '}']),
+    made('80003c24', ['r[7] = r[7] + 0x59u;', 'r[12] = 0x10u;', 'st16(m, (r[29] + 0x114u), (uint16_t)r[12]);']),
+    ''].join('\n');
+  const from = join(dir, 'original'), to = join(dir, 'wide');
+  for (const [folder, wide] of [[from, false], [to, true]]) {
+    mkdirSync(folder);
+    writeFileSync(join(folder, 'unit_0000.cpp'), code(wide));
+  }
+  execFileSync('python3', [join(root, 'tools/aspect_switch.py'), from, to]);
+  const map = (wide) => new Map([['unit_0000.cpp', new TextEncoder().encode(code(wide))]]);
+  const units = map(true);
+  switchAspect(map(false), units);
+  const out = new TextDecoder().decode(units.get('unit_0000.cpp'));
+  assert.equal(out, readFileSync(join(to, 'unit_0000.cpp'), 'utf8'));
+  assert.match(out, /if \(::fepor::wide_screen\) \{\n    r\[4\] = 0x358u;/);
 });
 
 test('trimmed calls: same result as tools/trim_calls.py', () => {

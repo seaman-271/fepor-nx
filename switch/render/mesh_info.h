@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "fepor/rt.h"
+#include "sprite_layout.h"
 
 namespace fepor_nx {
 
@@ -19,10 +20,19 @@ struct MeshInfo {
     uint64_t generation = 0;  // frame of the slot that last drew it
     float center[3]{}, radius[3]{};
     bool rigid = false;  // every vertex uses the first matrix
+    // The same box for the vertices of each matrix. The uniform block has room for three.
+    static constexpr int kMatrices = 3;
+    struct Part {
+        int low[3], high[3];
+    };
+    Part parts[kMatrices];
+    bool otherMatrix = false;
 
     void build(const uint8_t* data, unsigned vertexCount, uint16_t* indices);
     // Entirely outside the scissor rectangle (guest pixels, inclusive).
     bool outside(const fepor::rt::MapUniform& u, const float* viewport, int left, int top, int right, int bottom) const;
+    // Where the mesh is on the screen, or a larger box. False when that is not known.
+    bool bounds(const fepor::rt::MapUniform& u, const float* viewport, GuestBox& box) const;
     // Drawing through indices is worth it when a fifth of the vertices repeat.
     bool worth_indexing() const { return unique * 5 <= count * 4; }
 };

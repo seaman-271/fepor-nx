@@ -16,13 +16,6 @@ constexpr const char* kSaves = "sdmc:/switch/fepor-nx/saves";
 
 constexpr std::time_t kYear2000 = 946684800;
 
-// The console's clock setting; file times are in UTC.
-std::time_t local_time(std::time_t t) {
-    TimeCalendarTime calendar{};
-    TimeCalendarAdditionalInfo info{};
-    return R_SUCCEEDED(timeToCalendarTimeWithMyRule(u64(t), &calendar, &info)) ? t + info.offset : t;
-}
-
 // The first bytes of a .gci file are the save's directory entry: the game's ID,
 // and at 0x28 the time it was written, in seconds since 2000. The clock of this
 // port starts at 0, so its own saves have no real time there: use the file's.
@@ -67,6 +60,13 @@ CardInfo look_at(int card) {
     return info;
 }
 }  // namespace
+
+// The console's clock setting; file times are in UTC.
+std::time_t local_time(std::time_t t) {
+    TimeCalendarTime calendar{};
+    TimeCalendarAdditionalInfo info{};
+    return R_SUCCEEDED(timeToCalendarTimeWithMyRule(u64(t), &calendar, &info)) ? t + info.offset : t;
+}
 
 SaveCards& save_cards() {
     static SaveCards cards;
