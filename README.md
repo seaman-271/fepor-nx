@@ -1,4 +1,4 @@
-# FEPoR-Switch
+# FEPoR-NX
 
 A Switch port of Fire Emblem: Path of Radiance (USA version, `GFEE01`).
 
