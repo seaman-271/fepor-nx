@@ -32,9 +32,11 @@
 #include "fepor/rt.h"
 #include "audio_out.h"
 #include "forecast_panel.h"
+#include "side_border.h"
 #include "frame_queue.h"
 #include "menu.h"
 #include "render_dk.h"
+#include "save_cards.h"
 
 // ---- Crash diagnostics ----
 // libnx calls this weak hook from its crt0 exception entry with a register
@@ -302,6 +304,23 @@ void console_message(const char* line1, const char* line2) {
 
 Disc g_disc;
 
+// Put the card chosen in the menu into slot A.
+void insert_card() {
+    fepor_nx::SaveCards& cards = fepor_nx::save_cards();
+    const int card = cards.wanted.load();
+    const std::string folder = fepor_nx::SaveCards::folder(card);
+    MemCard mc;
+    std::string err;
+    if (mc.open_folder(folder, "GFEE", &err)) {
+        fepor::rt::machine().hw.insert_card(0, std::move(mc));
+        cards.mounted = card;
+        cards.shown = card;
+        fepor::rt::log_printf("boot: memory card in slot A: .gci files in %s\n", folder.c_str());
+    } else {
+        fepor::rt::log_printf("boot: no memory card: %s\n", err.c_str());
+    }
+}
+
 // Soft reset: the settings that apply at boot are read again.
 uint32_t reboot() {
     Machine& m = fepor::rt::machine();
@@ -312,6 +331,10 @@ uint32_t reboot() {
         return 0;
     }
     if (fepor_nx::menu_state().skiplogos.load()) fepor::rt::skip_logos(m);
+    if (fepor_nx::save_cards().wanted.load() != fepor_nx::save_cards().mounted.load()) {
+        fepor::rt::card_flush();
+        insert_card();
+    }
     return entry;
 }
 
@@ -427,15 +450,7 @@ int main(int, char**) {
                               g_disc.game_id().c_str());
     }
 
-    {
-        MemCard mc;
-        if (mc.open_folder(kSavesDir, "GFEE", &err)) {
-            m.hw.insert_card(0, std::move(mc));
-            fepor::rt::log_printf("boot: memory card in slot A: .gci files in %s\n", kSavesDir);
-        } else {
-            fepor::rt::log_printf("boot: no memory card: %s\n", err.c_str());
-        }
-    }
+    insert_card();
 
     auto queue = std::make_shared<FrameQueue>();
     m.hw.set_sink(fepor::rt::make_frame_sink(queue));
@@ -453,6 +468,7 @@ int main(int, char**) {
 
     if (fepor_nx::menu_state().skiplogos.load()) fepor::rt::skip_logos(m);
     if (!fepor_nx::forecast_load(g_disc)) fepor::rt::log_printf("boot: battle forecast artwork not found\n");
+    if (!fepor_nx::border_load(g_disc)) fepor::rt::log_printf("boot: side border artwork not found\n");
 
     g_entry = entry;
     fepor::rt::log_printf("boot: starting renderer (guest starts after the renderer is ready)\n");

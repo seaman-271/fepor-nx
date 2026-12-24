@@ -675,15 +675,47 @@ void widen_layer(GxDrawCall& d) {
     }
     const auto [l, r] = std::minmax({x[0], x[1], x[2], x[3]});
     const auto [t, b] = std::minmax({y[0], y[1], y[2], y[3]});
-    if (std::abs(l - 76.0f) > 1.0f || (std::abs(r - 532.0f) > 1.0f && std::abs(r - 556.0f) > 1.0f) || t > 1.0f ||
-        b < 447.0f)
-        return;
+    if (l > 77.0f || r < 531.0f || t > 1.0f || b < 447.0f) return;  // does not cover the 4:3 picture
     const float mid = 0.5f * (l + r), left = l, right = r;
     for (int i = 0; i < 4; i++)
         if (x[i] != left && x[i] != right) return;
     for (int i = 0; i < 4; i++) {
         float* p = d.vertices[i].pos;
         p[0] = (x[i] < mid ? -1.0f : 1.0f) * p[3];
+    }
+}
+
+// The clouds, flashes and glows of a spell are squares a little larger than a 4:3
+// screen, and the wide picture shows their left edge. Enlarge them around their own
+// centre until they cover it; width and height grow alike, so nothing is stretched.
+// Pictures with exactly the 4:3 width (backdrops, movies) stay as they are.
+void cover_wide_picture(GxDrawCall& d) {
+    constexpr float kWidth = 608.0f, kHeight = 448.0f;
+    if (d.vertices.empty()) return;
+    const float w = d.vertices[0].pos[3];
+    if (!(w > 0.0f)) return;
+    const float* vp = d.state.viewport;
+    float low[2] = {1e9f, 1e9f}, high[2] = {-1e9f, -1e9f};
+    for (const auto& v : d.vertices) {
+        if (v.pos[3] != w) return;
+        for (int k = 0; k < 2; k++) {
+            low[k] = std::min(low[k], v.pos[k] / w);
+            high[k] = std::max(high[k], v.pos[k] / w);
+        }
+    }
+    const float left = vp[0] + (0.5f + 0.5f * low[0]) * vp[2], right = vp[0] + (0.5f + 0.5f * high[0]) * vp[2];
+    const float top = vp[1] + (0.5f - 0.5f * high[1]) * vp[3], bottom = vp[1] + (0.5f - 0.5f * low[1]) * vp[3];
+    if (left <= 0.0f && right >= kWidth) return;
+    if (left > 77.0f || right < 531.0f || top > 1.0f || bottom < kHeight - 1.0f) return;
+    if (right - left < 480.0f || bottom - top < kHeight + 16.0f) return;
+    const float x = 0.5f * (left + right), y = 0.5f * (top + bottom);
+    const float scale = std::max(x, kWidth - x) / (0.5f * (right - left)) * 1.002f;
+    const float cx = 0.5f * (low[0] + high[0]) * w, cy = 0.5f * (low[1] + high[1]) * w;
+    // An off-centre layer must still reach the top and bottom.
+    if (y - (y - top) * scale > 1.0f) return;
+    for (auto& v : d.vertices) {
+        v.pos[0] = cx + (v.pos[0] - cx) * scale;
+        v.pos[1] = cy + (v.pos[1] - cy) * scale;
     }
 }
 
@@ -1114,7 +1146,7 @@ void decode_vertices_i16_fast(const VertexFormat& f, const DecodeLayout& L, cons
         clip[3] = -view[2] + 0.0f;
         const float w = clip[3];
         const float ndc_z = w != 0.0f ? clip[2] / w : 0.0f;
-        const float depth = std::clamp((ndc_z * zr + zf) / 16777215.0f, 0.0f, 1.0f);
+        const float depth = (ndc_z * zr + zf) / 16777215.0f;
         float n_view[3];
         if (nm_ident) {
             n_view[0] = nrm[0];
@@ -1319,7 +1351,7 @@ void decode_vertices_i16_skin_fast(const VertexFormat& f, const DecodeLayout& L,
         clip[3] = -view[2] + 0.0f;
         const float w = clip[3];
         const float ndc_z = w != 0.0f ? clip[2] / w : 0.0f;
-        const float depth = std::clamp((ndc_z * zr + zf) / 16777215.0f, 0.0f, 1.0f);
+        const float depth = (ndc_z * zr + zf) / 16777215.0f;
         float n_view[3];
         if (nm_ident) {
             n_view[0] = nrm[0];
@@ -1391,6 +1423,7 @@ struct MapFormat {
         return make_vertex_format(regs, 0);
     }
 };
+// The most common ones get a CPU decoder of their own, for draws the GPU path refuses.
 constexpr MapFormat mapFormats[] = {{},
                                     {0x7e00, 15, 0x5cf76467, 5},
                                     {0x7e01, 3, 0x5cf76457, 1},
@@ -1408,6 +1441,37 @@ constexpr MapFormat mapFormats[] = {{},
                                     {0x7e01, 3, 0x5cf764a7, 2},
                                     {0x1e01, 3, 0x5cf764c7, 2},
                                     {0x7e00, 3, 0x5cf764c7, 1}};
+
+// What map.vert can read: 16-bit indices to s16 positions, s8 or s16 normals,
+// RGBA8 colours and up to two sets of s16 texture coordinates. Every model on
+// the disc is made of these parts, in many combinations.
+struct MapShape {
+    bool ok = false, indexed = false, color = false, wide = false;  // wide: s16 normals
+    uint8_t uvs = 0;
+};
+
+constexpr MapShape map_shape(const VertexFormat& f) {
+    MapShape s;
+    s.indexed = f.pos_mtx_idx;
+    s.color = f.color[0] != Form::None;
+    s.wide = f.normal_fmt == Comp::I16;
+    s.uvs = f.tex[1] != Form::None ? 2 : f.tex[0] != Form::None ? 1 : 0;
+    if (f.pos != Form::Index16 || !f.pos_xyz || f.pos_fmt != Comp::I16) return s;
+    if (f.normal != Form::Index16 || f.normal_nbt || (!s.wide && f.normal_fmt != Comp::I8)) return s;
+    // Byte 9 of a vertex selects the matrix; wide normals need it themselves.
+    if (s.wide && s.indexed) return s;
+    if (s.color &&
+        (f.color[0] != Form::Index16 || f.color_fmt[0] != mapFormats[1].format().color_fmt[0] || !f.color_alpha[0]))
+        return s;
+    if (f.color[1] != Form::None) return s;
+    for (int i = 0; i < 8; i++)
+        if (f.tex_mtx_idx[i] || (i >= 2 && f.tex[i] != Form::None)) return s;
+    for (int i = 0; i < s.uvs; i++)
+        if (f.tex[i] != Form::Index16 || !f.tex_st[i] || f.tex_fmt[i] != Comp::I16) return s;
+    if (s.uvs == 2 && f.tex_shift[1] != 14) return s;  // a constant in the shader
+    s.ok = true;
+    return s;
+}
 
 // Decode one draw's vertices into GxVertex (view-space colours, clip-space
 // positions, texture coordinates): the same results as the reference decoder,
@@ -1747,7 +1811,7 @@ void decode_vertices(unsigned& path, const VertexFormat& __restrict dynamic_f, c
         }
         const float w = clip[3];
         const float ndc_z = w != 0.0f ? clip[2] / w : 0.0f;
-        const float depth = std::clamp((ndc_z * zr + zf) / 16777215.0f, 0.0f, 1.0f);
+        const float depth = (ndc_z * zr + zf) / 16777215.0f;
         float n_view[3] = {0, 0, 0};
         if (lighting && plan.light_vec) {
             bool nm_ident = nm_fixed_ident;
@@ -1912,6 +1976,7 @@ struct Gx::Impl {
         bool valid = false;
         VertexFormat f;
         DecodeLayout layout;
+        MapShape shape;
         DrawPlan plan;
         uint32_t plan_xf = 0, plan_mat_a = 0, plan_mat_b = 0;
         bool plan_valid = false;
@@ -1945,37 +2010,31 @@ struct Gx::Impl {
         return nullptr;
     }
 
-    template <unsigned Mode>
+    // Pack one draw for map.vert. False when the shader cannot draw it.
+    template <bool indexed, bool color, bool wide, unsigned uvs>
     bool mapDraw(const VertexFormat& real, const DrawPlan& plan, const uint8_t* ram, const uint8_t* indices,
-                 size_t count, uint64_t repeats = 0) {
-        constexpr auto fmt = mapFormats[Mode].format();
-        constexpr auto l = make_layout(fmt);
-        constexpr unsigned gens = mapFormats[Mode].uv;
-        constexpr bool wide = fmt.normal_fmt == Comp::I16;
-        constexpr bool noColor = fmt.color[0] == Form::None;
-        constexpr bool indexed = fmt.pos_mtx_idx;
-        static_assert(l.size == (wide        ? 6
-                                 : noColor   ? 7
-                                 : Mode == 1 ? 10
-                                 : indexed   ? 9
-                                             : 8) &&
-                      l.pos_need == 6 && l.nrm_need == (wide ? 6 : 3) && l.tex_need[0] == 4 &&
-                      (noColor || l.col_need[0] == 4) && (!indexed || (gens >= 1 && gens <= 3)) &&
-                      (!wide || (!indexed && noColor)) && (Mode != 1 || l.tex_need[1] == 4));
-        if (!count || count > MapPacket::limit || !ram || !dec.perspective || dec.num_tex < gens ||
-            (Mode == 1 && (dec.num_tex != 5 || draw.state.num_tev_stages < 2)))
+                 size_t count, uint64_t repeats) {
+        constexpr size_t size = (indexed ? 1 : 0) + 4 + (color ? 2 : 0) + 2 * uvs;
+        constexpr unsigned uvAt = color ? 6 : 4;
+        const unsigned gens = draw.state.nuv;
+        if (!count || count > MapPacket::limit || !ram || !dec.perspective || dec.num_tex < gens || gens > 5)
             return false;
+        // A one-stage draw can pick any of the first three coordinate sets.
+        if (gens > 3 && draw.state.num_tev_stages < 2) return false;
         if (dec.num_chan > 1 && !plan.ch_const[1]) return false;
-        for (unsigned i = 0; i < gens; ++i)
-            if (plan.tg[i].mtx_idx || plan.tg[i].row > 6) return false;
+        for (unsigned i = 0; i < gens; ++i) {
+            const unsigned row = plan.tg[i].row;
+            if (plan.tg[i].mtx_idx || row > 4 + uvs || row == 3 || row == 4) return false;
+        }
         if (dec.chans[0].attenuated && dec.chans[0].n_lights > 2) return false;
         auto* const free = free_packet();
         if (!free) return false;
         const auto& slot = *free;
         auto& p = *slot;
         p.count = (uint32_t)count;
-        // For indexed transforms, tex[1..4] can hold two extra pairs of
-        // position and normal matrices. Byte 9 selects the pair per vertex.
+        // For indexed transforms, tex[1..4] can hold two extra pairs of position and
+        // normal matrices, less with more texgens. Byte 9 selects the pair per vertex.
+        const unsigned maxIds = gens <= 1 ? 3 : gens <= 3 ? 2 : 1;
         unsigned ids[3] = {unsigned(cp.mat_idx_a & 63), 0, 0};
         unsigned used = indexed ? 0 : 1;
         // Local copies; the byte stores into the packet may alias cp, so
@@ -1996,17 +2055,13 @@ struct Gx::Impl {
             };
             one(0, 0);
             one(1, 2);
-            if constexpr (noColor) {
-                if constexpr (gens != 0) one(4, 4);
-            } else {
-                one(2, 4);
-                one(4, 6);
-                if constexpr (Mode == 1) one(5, 8);
-            }
+            if constexpr (color) one(2, 4);
+            if constexpr (uvs >= 1) one(4, uvAt);
+            if constexpr (uvs >= 2) one(5, uvAt + 2);
         };
-        for (size_t i = 0; i < ahead && i < count; ++i) fetch(indices + i * l.size);
-        for (size_t i = 0; i < count; ++i, indices += l.size, repeats >>= 1) {
-            if (i + ahead < count && !((repeats >> ahead) & 1)) fetch(indices + ahead * l.size);
+        for (size_t i = 0; i < ahead && i < count; ++i) fetch(indices + i * size);
+        for (size_t i = 0; i < count; ++i, indices += size, repeats >>= 1) {
+            if (i + ahead < count && !((repeats >> ahead) & 1)) fetch(indices + ahead * size);
             auto* v = p.bytes[i];
             if (repeats & 1) {
                 std::memcpy(v, p.bytes[i - 1], sizeof p.bytes[i]);
@@ -2016,8 +2071,7 @@ struct Gx::Impl {
             if constexpr (indexed) {
                 unsigned mi = indices[0] & 63;
                 while (id < used && ids[id] != mi) ++id;
-                // Two or three texgens occupy the first extra matrix pair.
-                if (id == (gens == 1 ? 3u : 2u)) return false;
+                if (id == maxIds) return false;
                 if (id == used) ids[used++] = mi;
             }
             const auto* attrs = indices + (indexed ? 1 : 0);
@@ -2027,14 +2081,14 @@ struct Gx::Impl {
                 std::memcpy(v + dest, ram + addr, len);
                 return true;
             };
-            if (!copy(0, 0, 0, 6) || !copy(1, 2, 6, l.nrm_need)) return false;
-            if constexpr (noColor) {
-                // Position index, normal index, UV index. No vertex color.
-                if constexpr (gens == 0) std::memset(v + 16, 0, 4);
-                else if (!copy(4, 4, 16, 4)) return false;
-                std::memset(v + 12, 0, 4);
-            } else if (!copy(2, 4, 12, 4) || !copy(4, 6, 16, 4) || (Mode == 1 && !copy(5, 8, 20, 4))) return false;
-            if constexpr (Mode != 1) std::memset(v + 20, 0, 4);
+            if (!copy(0, 0, 0, 6) || !copy(1, 2, 6, wide ? 6 : 3)) return false;
+            std::memset(v + 12, 0, 12);
+            if constexpr (color)
+                if (!copy(2, 4, 12, 4)) return false;
+            if constexpr (uvs >= 1)
+                if (!copy(4, uvAt, 16, 4)) return false;
+            if constexpr (uvs >= 2)
+                if (!copy(5, uvAt + 2, 20, 4)) return false;
             // A signed 16-bit normal occupies all bytes 6..11. Only
             // indexed 8-bit normals need the palette selector in byte 9.
             if constexpr (!wide) {
@@ -2068,9 +2122,9 @@ struct Gx::Impl {
             u.amb[i] = ch.amb[i];
             u.second[i] = dec.num_chan > 1 ? dec.chans[1].mat[i] : 1.f;
         }
-        u.flags[0] = active && !noColor && ch.vertex_colour;
-        u.flags[1] = active && !noColor && ch.vertex_alpha;
-        u.flags[2] = active && !noColor && ch.vertex_ambient;
+        u.flags[0] = active && color && ch.vertex_colour;
+        u.flags[1] = active && color && ch.vertex_alpha;
+        u.flags[2] = active && color && ch.vertex_ambient;
         u.flags[3] = active && ch.lit ? (ch.diffuse_func ? 2.f : 1.f) : 0.f;
         u.depth[3] = float(ch.n_lights);
         for (size_t i = 0; i < ch.n_lights; i++) {
@@ -2098,6 +2152,23 @@ struct Gx::Impl {
         draw.map = slot;
         draw.vertices.clear();
         return true;
+    }
+
+    bool mapDraw(const MapShape& shape, const VertexFormat& f, const DrawPlan& plan, const uint8_t* ram,
+                 const uint8_t* indices, size_t count, uint64_t repeats) {
+        if (!shape.ok) return false;
+        const auto with_uvs = [&]<bool indexed, bool color, bool wide>() {
+            if (shape.uvs == 2) return mapDraw<indexed, color, wide, 2>(f, plan, ram, indices, count, repeats);
+            if (shape.uvs == 1) return mapDraw<indexed, color, wide, 1>(f, plan, ram, indices, count, repeats);
+            return mapDraw<indexed, color, wide, 0>(f, plan, ram, indices, count, repeats);
+        };
+        const auto with_color = [&]<bool indexed, bool wide>() {
+            return shape.color ? with_uvs.template operator()<indexed, true, wide>()
+                               : with_uvs.template operator()<indexed, false, wide>();
+        };
+        if (shape.indexed) return with_color.template operator()<true, false>();
+        return shape.wide ? with_color.template operator()<false, true>()
+                          : with_color.template operator()<false, false>();
     }
 
     FmtEntry fmt_cache[8];      // VAT format cache, keyed by the CP registers it reads
@@ -2310,6 +2381,7 @@ ptrdiff_t exec(Gx::Impl& s, GxStats& stats, const uint8_t* d, size_t avail, cons
                              0)) {
             fc.f = make_vertex_format(s.cp, vat);
             fc.layout = make_layout(fc.f);
+            fc.shape = map_shape(fc.f);
             fc.size = vertex_size(fc.f);
             fc.plan_valid = false;
             fc.lo = s.cp.vcd_lo;
@@ -2368,54 +2440,25 @@ ptrdiff_t exec(Gx::Impl& s, GxStats& stats, const uint8_t* d, size_t avail, cons
                 decode_vertices<M>(path, fc.f, fc.layout, fc.plan, s.cp, s.xf, s.dec, ram, indices, submitted * size,
                                    submitted, size, draw.state.nuv, draw.vertices, batch.repeats);
             };
-            auto match = [&](unsigned i) {
-                const auto& k = mapFormats[i];
-                return fc.lo == k.lo && fc.hi == k.hi && fc.a == k.a && draw.state.nuv == k.uv;
-            };
-            auto transform = [&]<unsigned M>() {
-                if (batching && s.mapDraw<M>(fc.f, fc.plan, ram, indices, submitted, batch.repeats))
-                    path = 31;  // distinct from CPU formats 3..18
-                else decode.template operator()<M>();
-            };
-            if (fc.b != 0xc82412e7 || fc.c != 0x04824120) decode.template operator()<0>();
-            else if (match(1)) transform.template operator()<1>();
-            else if (match(2)) transform.template operator()<2>();
-            else if (match(3)) transform.template operator()<3>();
-            else if (match(4)) transform.template operator()<4>();
-            else if (match(5)) transform.template operator()<5>();
-            else if (match(6)) transform.template operator()<6>();
-            else if (match(7)) transform.template operator()<7>();
-            else if (match(8)) transform.template operator()<8>();
-            else if (match(9)) transform.template operator()<9>();
-            else if (match(10)) transform.template operator()<10>();
-            else if (match(11)) transform.template operator()<11>();
-            else if (match(12)) transform.template operator()<12>();
-            else if (match(13)) transform.template operator()<13>();
-            else if (match(14)) transform.template operator()<14>();
-            else if (match(15)) transform.template operator()<15>();
-            else if (match(16)) transform.template operator()<16>();
-            else {
-                // Many battlefields (chapter 2's first) differ from a known format only in the
-                // scale of the positions or texture coordinates. The GPU takes both as numbers;
-                // decoding such a scene on the CPU would be most of this thread's work.
-                auto near = [&](unsigned i) {
-                    constexpr uint32_t posShift = 0x1fu << 4, texShift = 0x1fu << 25;
-                    const auto& k = mapFormats[i];
-                    return fc.lo == k.lo && fc.hi == k.hi && draw.state.nuv == k.uv &&
-                           ((fc.a ^ k.a) & ~(posShift | texShift)) == 0;
+            if (batching && s.mapDraw(fc.shape, fc.f, fc.plan, ram, indices, submitted, batch.repeats)) {
+                path = 31;  // distinct from the CPU decoders 3..18
+            } else {
+                const bool common = fc.b == 0xc82412e7 && fc.c == 0x04824120;
+                auto exact = [&]<unsigned M>() {
+                    const auto& k = mapFormats[M];
+                    if (path || fc.lo != k.lo || fc.hi != k.hi || fc.a != k.a || draw.state.nuv != k.uv) return;
+                    decode.template operator()<M>();
                 };
-                auto scaled = [&]<unsigned M>() {
-                    if (path || !near(M)) return;
-                    if (s.mapDraw<M>(fc.f, fc.plan, ram, indices, submitted, batch.repeats)) path = 31;
-                    else decode.template operator()<0>(), path = 32;
-                };
-                if (batching)
+                if (common)
                     [&]<unsigned... I>(std::integer_sequence<unsigned, I...>) {
-                        (scaled.template operator()<I + 1>(), ...);
+                        (exact.template operator()<I + 1>(), ...);
                     }(std::make_integer_sequence<unsigned, std::size(mapFormats) - 1>());
                 if (!path) decode.template operator()<0>();
             }
-            if (__builtin_expect(draw.state.wide2d && submitted == 4 && !draw.state.used_tex, 0)) widen_layer(draw);
+            if (__builtin_expect(draw.state.wide2d && submitted <= 16, 0)) {
+                if (draw.state.used_tex) cover_wide_picture(draw);
+                else if (submitted == 4) widen_layer(draw);
+            }
             stats.draws += batch.groups;
             stats.vertices += merged ? batch.original : count;
             draw.tlut_serial = s.tlut_serial;

@@ -26,6 +26,10 @@ SHADERS = [
     ("efb_copy.frag", "frag", "kDksh_efb_copy_frag"),
     ("present.frag", "frag", "kDksh_present_frag"),
     ("overlay.frag", "frag", "kDksh_overlay_frag"),
+    ("smaa_edges.frag", "frag", "kDksh_smaa_edges_frag"),
+    ("smaa_weights.frag", "frag", "kDksh_smaa_weights_frag"),
+    ("smaa_blend.frag", "frag", "kDksh_smaa_blend_frag"),
+    ("crt.frag", "frag", "kDksh_crt_frag"),
 ]
 
 
@@ -72,6 +76,11 @@ FOG_CURVES = """    const int curve = int(F.fogColor.w);
 FOG_END = """    return mix(colour, F.fogColor.rgb, f);
 }
 """
+
+
+# Passes over whole pictures: no fogged variant.
+PICTURE_SHADERS = ("efb_copy.frag", "present.frag", "overlay.frag", "smaa_edges.frag", "smaa_weights.frag",
+                   "smaa_blend.frag", "crt.frag")
 
 
 def fog_source(src, curves=False):
@@ -124,6 +133,46 @@ def spec_source(template, words):
     return head + "\n// specialisation " + ".".join("%x" % w for w in words) + "\n" + "\n".join(pre) + "\n" + rest
 
 
+# Later chapters stack the same few layers in combinations of their own. Rather
+# than wait for each to turn up, build them all: a base, the shade of an EFB copy
+# or not, and up to two more textures or a tint over it.
+# Each base: its stages (colour, alpha, texture word), the textures it uses and
+# whether it can be shaded.
+WATER = [0x8F8AF, 0x8FFE0, 0x1, 0x38F8A0, 0x8FF80, 0x13]
+FAMILY_BASES = (
+    ([0x8F8AF, 0x8F2F0, 0x1], 1, True),  # texture times vertex colour
+    ([0x8FFFA, 0x8FFD0, 0x0], 0, True),  # vertex colour alone
+    ([0x48F8AF, 0x48FFF0, 0x1, 0x88F8AF, 0x88FFF0, 0x13, 0x8248F, 0x8FFE0, 0x25], 3, True),  # two textures and a mask
+    (WATER, 2, False),
+    (WATER + [0x8F8D0, 0xCF300, 0x25], 3, False),
+)
+FAMILY_TINTS = ([0x8F06F, 0x8FF80, 0x180], [0x8FC40, 0x8FF80, 0x180])  # units: grey, highlight
+FAMILY_TESTS = (0x3C00, 0x3E00, 0x3F00)  # alpha test: greater, greater or equal, none
+MULTIPLY, HAZE = 0x8F08F, 0x8DF80  # how a texture is laid over the rest; haze is the desert's
+OPAQUE, KEEP_ALPHA = 0x8FF80, 0xCFF80
+FAMILY_LAYERS = ((MULTIPLY, OPAQUE), (MULTIPLY, KEEP_ALPHA), (HAZE, OPAQUE))
+
+
+def family_keys():
+    def textured(slot, colour, alpha, flags=0):
+        return [colour, alpha, 1 | slot << 1 | slot << 4 | flags]
+
+    keys = []
+    for base, used, shadeable in FAMILY_BASES:
+        for shade in (0, 1) if shadeable else (0,):
+            below = base + (textured(used, 0xCFFF0, 0xCFA00, 1 << 9) if shade else [])
+            slot = used + shade
+            # Over a plain colour the layers also come without a vertex colour channel (3).
+            for channel in (0, 3 << 7) if used == 0 else (0,):
+                first = [textured(slot, *layer, channel) for layer in FAMILY_LAYERS]
+                second = [textured(slot + 1, *layer, channel) for layer in FAMILY_LAYERS]
+                for top in [[], *FAMILY_TINTS, *first, *(first[0] + layer for layer in second)]:
+                    stages = below + top
+                    count = len(stages) // 3
+                    keys += [[test | (count == 1) << 5 | count, 0xE4] + stages for test in FAMILY_TESTS]
+    return keys
+
+
 def compile_specs(uam, src_dir, out_dir):
     keys_path = os.path.join(src_dir, "spec_keys.txt")
     if not os.path.isfile(keys_path):
@@ -134,6 +183,9 @@ def compile_specs(uam, src_dir, out_dir):
         if not line or line.startswith("#"):
             continue
         words = [int(x, 16) for x in line.split()[0].split(".")]
+        if words not in keys:
+            keys.append(words)
+    for words in family_keys():
         if words not in keys:
             keys.append(words)
     template = open(os.path.join(src_dir, "fepor.frag")).read()
@@ -185,7 +237,7 @@ def main():
     jobs = [(name, stage, symbol, os.path.join(src_dir, name)) for name, stage, symbol in SHADERS + extra]
     jobs += [("fog_" + name, stage, symbol + "_fog", compile_fog(uam, src_dir, out_dir, name))
              for name, stage, symbol in SHADERS + extra
-             if name in FOG_VERTS or (stage == "frag" and name not in ("efb_copy.frag", "present.frag", "overlay.frag"))]
+             if name in FOG_VERTS or (stage == "frag" and name not in PICTURE_SHADERS)]
     for name, stage, symbol, src in jobs:
         dksh = os.path.join(out_dir, name + ".dksh")
         if os.path.exists(dksh):

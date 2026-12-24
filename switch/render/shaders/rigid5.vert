@@ -79,7 +79,9 @@ void main() {
     float w=-view.z;
     vec2 xy=vec2(V.proj[0].x*view.x+V.proj[0].z*view.z,V.proj[1].y*view.y+V.proj[1].z*view.z);
     float z=V.proj[2].z*view.z+V.proj[2].w;
-    float depth=clamp(((w!=0.0?z/w:0.0)*V.depth.x+V.depth.y)/16777215.0,0.0,1.0);
+    // Not clamped here: a triangle that reaches behind the camera would get a tilted
+    // depth. The rasterizer clamps per pixel (depthClampEnable).
+    float depth=((w!=0.0?z/w:0.0)*V.depth.x+V.depth.y)/16777215.0;
     vec2 screen=V.vp.xy+(vec2(0.5)+xy*(1.0/w)*vec2(0.5,-0.5))*V.vp.zw;
     gl_Position=vec4((screen.x/V.efb.x-1.0)*w,(1.0-screen.y/264.0)*w,depth*w,w);
 #ifdef FOG

@@ -19,6 +19,7 @@ set(CORE_SOURCES
   src/machine.cpp
   src/boot.cpp
   src/forecast.cpp
+  src/enemy_range.cpp
   src/abi.cpp
   src/native.cpp
   src/sched.cpp

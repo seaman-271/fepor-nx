@@ -224,9 +224,10 @@ bool Renderer::choose_texture(DrawCall& d, int map) {
     const bool mipmaps = !d.sharp && !uiSprite && !movie;
     const uint32_t levels = mipmaps ? mip_levels_for(tex) : 1;
     const uint32_t image = gpu_texture(ev.snap[map], movie ? map : -1, levels);
-    uint32_t sampler = sampler_id(tex.wrap_s, tex.wrap_t, linear);
+    uint32_t sampler = sampler_id(d.mirrorS ? 2 : tex.wrap_s, tex.wrap_t, linear);
     if (levels > 1 && descLevels_[image] > 1) {
-        sampler = sampler_id(tex.wrap_s, tex.wrap_t, linear, tex.mip_mode);
+        const int anisotropy = menu_state().aniso.load(std::memory_order_relaxed);
+        sampler = sampler_id(tex.wrap_s, tex.wrap_t, linear, tex.mip_mode, uint32_t(anisotropy));
         stats_.mipDraws++;
     }
     d.handles[map] = dkMakeTextureHandle(image, sampler);
@@ -593,6 +594,7 @@ void Renderer::bind_cull(Slot& s, uint32_t cull) {
     if (s.boundCull == cull) return;
     DkRasterizerState state{};
     dkRasterizerStateDefaults(&state);
+    state.depthClampEnable = 1;  // vertex depths can lie outside the range, see map.vert
     state.cullMode = cull == 1 ? DkFace_Back : cull == 2 ? DkFace_Front : DkFace_None;
     state.frontFace = DkFrontFace_CW;  // GX front faces are clockwise with the Y-down EFB origin
     state.provokingVertex = DkProvokingVertex_Last;
@@ -711,6 +713,26 @@ void Renderer::bind_vertex_layout(Slot& s, const DrawCall& d) {
     s.boundStride = d.stride;
 }
 
+// Layers that have faded out are still drawn, some over the whole screen. With a
+// vertex alpha of zero they add nothing: skip those that write neither depth nor alpha.
+static bool fully_transparent(const DrawCall& d) {
+    constexpr uint32_t kWriteAlpha = 0x010, kLogic = 0x002, kSourceAlpha = 4, kOne = 1, kInverseSourceAlpha = 5;
+    constexpr uint32_t kAlphaRas = 0x08ffd0, kAlphaTexRas = 0x08f2f0;
+    const auto& st = d.st;
+    const size_t n = d.map ? 0 : d.input_vertices();
+    if (!n || n > 16 || d.traits.stages != 1) return false;
+    const uint32_t blend = st.blend_mode;
+    if (!(blend & kBlendEnable) || (blend & (kBlendSubtract | kWriteAlpha | kLogic)) || (st.z_mode & 0x11) == 0x11)
+        return false;
+    if (blend_src(blend) != kSourceAlpha || (blend_dst(blend) != kOne && blend_dst(blend) != kInverseSourceAlpha))
+        return false;
+    const uint32_t alpha = st.tev[0].alpha_env & 0xffff0;
+    if ((alpha != kAlphaRas && alpha != kAlphaTexRas) || st.tev[0].chan != 0) return false;
+    for (size_t i = 0; i < n; i++)
+        if (d.ev.verts[i].col[0][3] >= 0.5f / 255.0f) return false;
+    return true;
+}
+
 // ---- The draw
 
 bool Renderer::on_draw(const Event& ev) {
@@ -718,6 +740,9 @@ bool Renderer::on_draw(const Event& ev) {
     DrawCall d(ev, traits(*ev.state));
     const uint32_t stages = d.traits.stages;
     note_picture_edges(d);
+    watch_flat_quad(d);
+    if (fully_transparent(d)) return true;
+    if (ends_scene(d)) smooth_scene();
     if (!set_topology(d) || !clip_scissor(d)) return true;
 
     d.stride = d.map ? kMapStride : 24u + 12u * d.traits.nuv;

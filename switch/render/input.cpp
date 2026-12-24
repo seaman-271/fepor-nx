@@ -6,8 +6,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <iterator>
 #include <thread>
 
+#include "controls.h"
+#include "fepor/enemy_range.h"
 #include "fepor/rt.h"
 #include "menu.h"
 
@@ -28,19 +31,19 @@ constexpr uint16_t kGcX = 0x0400;
 constexpr uint16_t kGcY = 0x0800;
 constexpr uint16_t kGcStart = 0x1000;
 
-// Switch HID buttons to GameCube buttons. Face buttons keep their labels:
-// A=A, B=B, X=X, Y=Y. Plus=START. Shoulders: L only for the soft reset, ZL=L, ZR=R, R=Z. The D-pad
+// The buttons of controls.h: kSwitchButtons and GcButton.
+constexpr u64 kSwitchBits[] = {HidNpadButton_A,    HidNpadButton_B,      HidNpadButton_X,     HidNpadButton_Y,
+                               HidNpadButton_L,    HidNpadButton_R,      HidNpadButton_ZL,    HidNpadButton_ZR,
+                               HidNpadButton_Plus, HidNpadButton_StickL, HidNpadButton_StickR};
+static_assert(std::size(kSwitchBits) == kSwitchButtonCount);
+constexpr uint16_t kGcBits[kPadButtons] = {kGcA, kGcB, kGcX, kGcY, kGcZ, kGcL, kGcR, kGcStart, 0};
+
+// Switch buttons to GameCube buttons, as chosen in the Controls tab. The D-pad
 // maps to the GameCube D-pad; the sticks map to the main stick and C stick.
 uint16_t map_buttons(u64 b) {
     uint16_t g = 0;
-    if (b & HidNpadButton_A) g |= kGcA;
-    if (b & HidNpadButton_B) g |= kGcB;
-    if (b & HidNpadButton_X) g |= kGcX;
-    if (b & HidNpadButton_Y) g |= kGcY;
-    if (b & HidNpadButton_Plus) g |= kGcStart;
-    if (b & HidNpadButton_ZL) g |= kGcL;
-    if (b & HidNpadButton_ZR) g |= kGcR;
-    if (b & HidNpadButton_R) g |= kGcZ;
+    for (int i = 0; i < kPadButtons; i++)
+        if (b & kSwitchBits[controls().button[i].load(std::memory_order_relaxed)]) g |= kGcBits[i];
     if (b & HidNpadButton_Left) g |= kGcLeft;
     if (b & HidNpadButton_Right) g |= kGcRight;
     if (b & HidNpadButton_Down) g |= kGcDown;
@@ -108,7 +111,16 @@ struct Input::Impl {
             else if (pressed & HidNpadButton_Minus) minus_at = tick;
             const bool held = minus_at && (!ms.menuhold.load() || armTicksToNs(tick - minus_at) >= 500000000ull);
             if (held) minus_at = 0;
-            if (held || (was && (pressed & (HidNpadButton_Minus | HidNpadButton_B)))) {
+            const int waiting = was ? controls().waiting.load() : -1;
+            if (waiting >= 0) {  // the next press is the new button
+                int to = 0;
+                while (to < kSwitchButtonCount && !(pressed & kSwitchBits[to])) to++;
+                if (to < kSwitchButtonCount) controls().assign(waiting, to);
+                if (to < kSwitchButtonCount || (pressed & HidNpadButton_Minus)) {
+                    controls().waiting = -1;
+                    ++ms.revision;
+                }
+            } else if (held || (was && (pressed & (HidNpadButton_Minus | HidNpadButton_B)))) {
                 if (was && ms.confirm.load() && (pressed & HidNpadButton_B)) ms.confirm = false;
                 else {
                     ms.open = !was;
@@ -125,6 +137,7 @@ struct Input::Impl {
                 const int tab = !!(pressed & HidNpadButton_R) - !!(pressed & HidNpadButton_L);
                 if (tab) menu_tab(tab);
                 else menu_action(dy, dx, pressed & HidNpadButton_A);
+                if (!ms.open.load()) suppress = rawButtons;  // the menu closed itself
             }
             const bool menu_open = was || ms.open.load();
 
@@ -136,6 +149,8 @@ struct Input::Impl {
                 std::fill_n(release_at, 16, uint64_t(0));
             } else {
                 const uint16_t held = map_buttons(b);
+                if (pressed & kSwitchBits[controls().button[kPadRange].load(std::memory_order_relaxed)])
+                    fepor::rt::enemy_ranges_toggle();
                 // SI latches D-pad edges. Don't stretch a release across a
                 // second press or combine a reversal into two opposing bits.
                 constexpr uint16_t dirs = kGcLeft | kGcRight | kGcUp | kGcDown;
@@ -155,8 +170,8 @@ struct Input::Impl {
                 ps.buttons = stable_buttons;
                 ps.sx = axis(l.x);
                 ps.sy = axis(l.y);
-                ps.cx = axis(r.x);
-                ps.cy = axis(r.y);
+                ps.cx = axis(controls().flipX.load(std::memory_order_relaxed) ? -r.x : r.x);
+                ps.cy = axis(controls().flipY.load(std::memory_order_relaxed) ? -r.y : r.y);
                 if (stable_buttons & kGcL) ps.lt = 255;
                 if (stable_buttons & kGcR) ps.rt = 255;
             }

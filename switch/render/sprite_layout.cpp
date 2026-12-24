@@ -27,6 +27,8 @@ bool guest_box(const GxVertex* v, const GxRenderState& st, int count, GuestBox& 
 
 void SpriteCell::fit(const GxVertex* v, const GxRenderState& st, const GxTextureDesc* tex, bool battle, int count) {
     shift = 0;
+    drop = 0;
+    fill = Fill::None;
     clampUv = false;
     hasBox = false;
     if (battle && !st.perspective && st.viewport[2] > 1) {
@@ -166,6 +168,19 @@ void SpriteRect::align_pixels(const NativeGrid& grid, float shift, const GxRende
         snap[j][0] = last > first ? (first - start) * toClip : 0.f;
         snap[j][1] = last > first ? (last - end) * toClip : 0.f;
     }
+}
+
+bool SpriteRect::align_filler(const GxVertex* v, const GxTextureDesc& tex, const NativeGrid& grid, float shift,
+                              const GxRenderState& st) {
+    if (!measure(v, 4, st, tex)) return false;
+    for (int j = 0; j < 2; ++j) {
+        const float scale = j ? grid.h / kGuestHeight : grid.w / kGuestWidth;
+        const float start = (origin[j] + (j ? 0 : shift)) * scale, end = start + span[j] * scale;
+        const float toClip = (j ? -2.f : 2.f) * v->pos[3] / (scale * st.viewport[j + 2]);
+        snap[j][0] = (std::floor(start + .02f) - start) * toClip;
+        snap[j][1] = (std::floor(end + .02f) - end) * toClip;
+    }
+    return true;
 }
 
 }  // namespace fepor_nx

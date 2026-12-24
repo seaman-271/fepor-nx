@@ -5,14 +5,34 @@
 #   ~ line column length  replace that span of the line with the rest of this line
 #   - line count          remove lines
 #   + line count          insert the following "|" lines after this line
-@ unit_0000.cpp fee72838ba63af0dd05476e37a4fa4e3a4019833ee6717e09ec1a20f35a6d3ae 8447567d5c4334a69672f53c908874f2333f0f19da9a330a5a6c6567cd2b5ebc
+@ unit_0000.cpp fee72838ba63af0dd05476e37a4fa4e3a4019833ee6717e09ec1a20f35a6d3ae 7f208bc3e3c38d86e2a265c0095bb907244f3a486ce8efe29467e639bec8d31e
 ~ 689 11 11 0xffffff9au
 ~ 690 11 6 0x358u
 ~ 704 18 5 0x59u
 ~ 13432 5 10 f_8000c0c0_exact
++ 2 1
+|#include "fepor/port_hooks.h"
++ 3153 7
+|    {
+|    const Unpacking u = unpack_part(m, {r[4], r[5], r[3], r[31]}, (r[0] + r[9]));
+|    r[4] = u.from;
+|    r[5] = u.to;
+|    r[3] = u.left;
+|    r[31] = u.flags;
+|    }
+@ unit_0002.cpp 014444f0ad3b75f4f06e2299c1512c74ca498216240cc648acdcb853c04684e6 5ce4011e963ff808a8d5f902df85f1a7cdac96b1190ee4faef1e25ccf9bdbc41
++ 2 1
+|#include "fepor/port_hooks.h"
++ 6181 1
+|    ::fepor::enemy_ranges_changed();
+@ unit_0004.cpp bf5406aa19c0e5c4b1c8d881ff6d24dc86fd56817d2412b3e05abbd61550cd92 e19b4f34ce8ab991d9f9ba52b956179587f029282f2c223d5b8c23f05123262a
++ 2 1
+|#include "fepor/port_hooks.h"
++ 16453 1
+|    ::fepor::enemy_ranges_draw(c);
 @ unit_0005.cpp 0b874d1e77620a492c7d23d397acc5508484acb2a14cb11e6c126ff1f24ae684 9871c42c46975924caab913e08e91e02598c2f32b728964941cea38c55aa07e0
 ~ 21254 5 10 f_80063614_exact
-@ unit_0006.cpp e3c4a9c8a895cf4e9b847d5602f43244d4860c2dbe435a756ff29e872c9e170f 488df02236f47c5c5939e13f00ff3864838f618e8c32837b923c8d60c8404919
+@ unit_0006.cpp e3c4a9c8a895cf4e9b847d5602f43244d4860c2dbe435a756ff29e872c9e170f 519a35a554fdcd6c1bedda91bdcb7bcc8096329a150ac8be37433ed0991d2d8b
 % 6859 7061
 + 0 63
 |// Fast paths for the battle skinning loops (S16.8 data in the locked cache)
@@ -144,7 +164,7 @@
 + 8428 2
 |    if (paceWait) f_802107a8(c);  // wait for the refresh
 |    else f_8020a51c(c);           // late: only let equal-priority threads run
-~ 8519 41 1  * 10u;  // V29: as above; this one halts the game
+~ 8519 41 1  * 10u;  // as above; this one halts the game
 - 8729 14
 + 8728 2
 |    bool paceWait;  // no initialiser: a goto passes this point
@@ -204,6 +224,13 @@
 |void f_8006d66c(Context& __restrict c) { f_8006d66c_exact(c); }
 |#endif
 |
+@ unit_0011.cpp d52f7297d8c2914b96080e192a1cd59430e34e57adfd9fef1f1cfd9a36030ed7 557fe714c2327a9841b10d3e4acc4801396ef98a2e25be1db312006d5e9f5244
++ 2 1
+|#include "fepor/port_hooks.h"
++ 19884 3
+|    out();
+|    rest(c);
+|    in();
 @ unit_0012.cpp 0d2d35c70db1c618123b880d4b1cc7a372cb5440f320a0dd774485bd9c1be1f7 7b0ca86d559662951a7561ce30df2d99c1b2894b19b83273fd6f939537d11ebc
 ~ 256 19 5 0x65u
 ~ 403 19 11 0xffffffa7u

@@ -36,6 +36,7 @@ struct DrawCall {
     bool areaFilter = false;  // average the texels under a pixel
     bool text = false;
     bool portrait = false;
+    bool mirrorS = false;  // go on with the mirrored texture beyond its sides
 
     // Filled by choose_textures().
     DkResHandle handles[8];
@@ -67,9 +68,12 @@ struct SpriteBatch {
     bool talk = false;                   // drawn over a 3D scene, so it may belong to a talk box
     bool talkPanel = false;              // may be the background of one
     bool windows = false;                // may belong to a map window
+    bool base = false;                   // part of a screen of the base
+    bool place = false;                  // picture of a place in a cutscene, wider than 4:3
     bool sharpen = false;                // every quad is a known kind of sprite
+    bool filler = false;                 // the tiles that fill a window
     SpriteHints hints;
-    bool any() const { return tex || battle || talk; }
+    bool any() const { return tex || battle || talk || base; }
 
     // Quads whose place is fixed because their line of text crosses the middle.
     static constexpr size_t kMaxRunQuads = 512;

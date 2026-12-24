@@ -3,12 +3,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { patchDol, readDol, UserError } from '../lib/disc.js';
 import { applyEdits, applyOps, parseEdits } from '../lib/edits.js';
+import { trimCalls } from '../lib/trim.js';
 import { crc32, makeZip } from '../lib/zip.js';
 
 const root = new URL('../..', import.meta.url).pathname;
@@ -80,6 +81,38 @@ test('the real edit list parses', () => {
       if (op === '+') assert.equal(block.length, +args.split(' ')[1]);
     }
   }
+});
+
+test('trimmed calls: same result as tools/trim_calls.py', () => {
+  const made = (name, body) => `void f_${name}(Context& __restrict c) {
+    [[maybe_unused]] uint8_t* const m = c.ram;
+    uint32_t r[32]; v2d f[32]; uint32_t lr;
+    [[maybe_unused]] auto in = [&]() { memcpy(r, c.r, sizeof r); };
+    [[maybe_unused]] auto out = [&]() { memcpy(c.r, r, sizeof r); };
+    in();
+${body.map((l) => `    ${l}`).join('\n')}
+}`;
+  const code = [
+    '#include "functions.h"',
+    made('80003100', ['r[2] = 0x803a0000u;', 'r[2] = r[2] | 0x1234u;', 'r[13] = 0x80390000u;', 'r[13] = r[13] + 0xfffffff0u;',
+      'out();', 'f_80004000(c);', 'in();', 'out();', 'return;']),
+    made('80004000', ['{ uint32_t ea = (r[1] + 0xfffffff0u); st32(m, ea, r[1]); r[1] = ea; }', 'st32(m, (r[1] + 0xcu), r[31]);',
+      'r[31] = r[3] + 0x1u;', 'if (r[4] == 0) {', 'goto L_80004040;', '}', 'out();', 'f_80005000(c);', 'in();', 'L_80004040:;',
+      'r[3] = r[31] + ld32(m, (r[13] + 0x10u));', 'f[1].x = ldfs(m, (r[2] + 0xffff8000u));', 'r[31] = ld32(m, (r[1] + 0xcu));',
+      'r[1] = r[1] + 0x10u;', 'out();', 'return;']),
+    made('80005000', ['r[3] = r[5] + r[6];', 'r[7] = r[3];', 'out();', '[[clang::musttail]] return f_80006000(c);']),
+    made('80006000', ['r[8] = r[7];', 'out();', 'lookup(0x80006000u, t)(c);', 'in();', 'out();', 'return;']),
+    '',
+  ].join('\n');
+  const from = join(dir, 'gen'), to = join(dir, 'trimmed');
+  mkdirSync(from);
+  writeFileSync(join(from, 'unit_0000.cpp'), code);
+  execFileSync('python3', [join(root, 'tools/trim_calls.py'), from, to]);
+  const out = trimCalls(new Map([['unit_0000.cpp', code]])).get('unit_0000.cpp');
+  assert.equal(out, readFileSync(join(to, 'unit_0000.cpp'), 'utf8'));
+  assert.match(out, /c\.r\[3\] = r\[3\];/); // calls still pass values on
+  assert.match(out, /rd32\(ram_at\(m, 0x8038fff0u, 16\)\)/);
+  assert.ok(!out.includes('memcpy'));
 });
 
 test('zip: readable by another program, checksums right', async () => {

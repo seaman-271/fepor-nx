@@ -195,6 +195,25 @@ inline void dcbz(uint8_t* m, uint32_t ea) {
     for (uint32_t i = 0; i < 32; i += 4) st32(m, ea + i, 0);
 }
 
+// Accesses off the stack pointer and the two small-data pointers always hit main
+// memory, so tools/trim_calls.py writes them with these: no range check, and the
+// compiler can use plain base + offset addressing.
+#ifndef FEPOR_RAM_CHECK
+#define FEPOR_RAM_CHECK(base, off) (void)0
+#endif
+FEPOR_INLINE uint8_t* ram_at(uint8_t* m, uint32_t base, int32_t off) {
+    FEPOR_RAM_CHECK(base, off);
+    return m + ((int64_t)(uint64_t)base - 0x80000000ll) + off;
+}
+FEPOR_INLINE uint8_t rd8(const uint8_t* p) { return *p; }
+FEPOR_INLINE uint16_t rd16(const uint8_t* p) { uint16_t v; memcpy(&v, p, 2); return __builtin_bswap16(v); }
+FEPOR_INLINE uint32_t rd32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
+FEPOR_INLINE uint64_t rd64(const uint8_t* p) { uint64_t v; memcpy(&v, p, 8); return __builtin_bswap64(v); }
+FEPOR_INLINE void wr8(uint8_t* p, uint8_t v) { *p = v; }
+FEPOR_INLINE void wr16(uint8_t* p, uint16_t v) { v = __builtin_bswap16(v); memcpy(p, &v, 2); }
+FEPOR_INLINE void wr32(uint8_t* p, uint32_t v) { v = __builtin_bswap32(v); memcpy(p, &v, 4); }
+FEPOR_INLINE void wr64(uint8_t* p, uint64_t v) { v = __builtin_bswap64(v); memcpy(p, &v, 8); }
+
 // ---- integer --------------------------------------------------------------------------------
 
 inline uint32_t rotl32(uint32_t v, uint32_t n) { return std::rotl(v, (int)(n & 31)); }
@@ -451,6 +470,13 @@ inline double ldfd(uint8_t* m, uint32_t ea) { return std::bit_cast<double>(ld64(
 inline void stfs(uint8_t* m, uint32_t ea, double v) { st32(m, ea, double_to_single(v)); }
 inline void stfd(uint8_t* m, uint32_t ea, double v) { st64(m, ea, std::bit_cast<uint64_t>(v)); }
 inline void stfiwx(uint8_t* m, uint32_t ea, double v) { st32(m, ea, (uint32_t)std::bit_cast<uint64_t>(v)); }
+
+FEPOR_INLINE double rdfs(const uint8_t* p) { return single_to_double(rd32(p)); }
+/// A constant from the read-only small-data area: never a NaN, so the plain conversion is exact.
+FEPOR_INLINE double rdfs_const(const uint8_t* p) { return (double)std::bit_cast<float>(rd32(p)); }
+FEPOR_INLINE double rdfd(const uint8_t* p) { return std::bit_cast<double>(rd64(p)); }
+FEPOR_INLINE void wrfs(uint8_t* p, double v) { wr32(p, double_to_single(v)); }
+FEPOR_INLINE void wrfd(uint8_t* p, double v) { wr64(p, std::bit_cast<uint64_t>(v)); }
 
 /// Exact 2^e as a double for the GQR scale range (no libm ldexp call in the quantized load/store path).
 FEPOR_INLINE double pow2_scale(int e) {

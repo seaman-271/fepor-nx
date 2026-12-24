@@ -70,8 +70,9 @@ void Renderer::note_picture_edges(const DrawCall& d) {
         const unsigned side = near(x, kNarrowLeft, 2) ? 1u : near(x, kNarrowRight, 2) ? 2u : 0u;
         if (!side) continue;
         const float y = viewport[1] + (0.5f - 0.5f * v.pos[1] / v.pos[3]) * viewport[3];
-        if (near(y, 0, 4)) scene_.pictureEdges |= side;
-        if (near(y, 297, 6) || near(y, kGuestHeight, 4)) scene_.pictureEdges |= side << 2;
+        if (y < 4) scene_.pictureEdges |= side;  // some maps are taller than the screen and scroll
+        if (near(y, 297, 6)) scene_.dialogueBox = true;
+        if (near(y, 297, 6) || y > kGuestHeight - 4) scene_.pictureEdges |= side << 2;
     }
 }
 
@@ -110,17 +111,22 @@ void Renderer::describe_batch(const DrawCall& d, SpriteBatch& batch) {
     watch_battle_hud(d, tex);
 
     const bool simple2d = stages <= 2 && !st.perspective && (!maps || tex);
+    batch.base = (scene_.base || baseShown_) && d.flat() && d.st.viewport[2] > 1;
     batch.battle = scene_.battleHud && simple2d;
     // A talk over a 3D scene (map or battle), not over a 4:3 backdrop.
-    batch.talk = scene_.mapDraws >= 32 && simple2d && st.viewport[2] > 1;
+    batch.talk = !batch.base && scene_.mapDraws >= 32 && simple2d && st.viewport[2] > 1;
     batch.talkPanel = batch.talk && (!maps || is_texture(*tex, kGxCmpr, 496, 152));
     batch.windows = batch.talk && !scene_.battleHud && (scene_.windowCount || tex);
     if (!tex || st.perspective) return;
 
     const uint32_t w = tex->width, h = tex->height;
     const uint8_t format = tex->format;
+    // The tiles between the borders of a window. The borders fade out where the tiles
+    // begin; when that is inside a pixel, neither filled it and a thin line showed.
+    batch.filler = format == kGxRgb5a3 && w == 8 && h == 24;
     const bool only2d = !scene_.mapDraws && !scene_.multiStageDraws;
     const bool scene3d = scene_.mapDraws && scene_.multiStageDraws;
+    batch.place = only2d && !batch.base && format == kGxCmpr && w > 608 && h == 448;
     const bool photoFormat =
         format == kGxC4 || format == kGxC8 || format == kGxC14 || format == kGxRgba8 || format == kGxRgb5a3;
     batch.hints.unitScreen = only2d && (scene_.outline || statsShown_);
@@ -280,7 +286,7 @@ void Renderer::note_window(const GuestBox& box, const GxVertex* v, const GxTextu
         if (!bar_at(278, 100, 306.2f)) return;
         add(WindowKind::FightBar, {2, 2, 2, 2}, shift);
         scene_.fightAlpha = std::max(scene_.fightAlpha, v->col[0][3]);
-        hudTop_ = box.top;
+        hudTop_ = box.top + kFightBarDrop;
     } else if (is(kGxRgba8, 184, 32)) {  // command name: already at the side
         add(WindowKind::Plain, {2, 2, 2, 2}, 0);
     } else if (is(kGxCmpr, 112, 8)) {  // menu or item list
@@ -303,8 +309,9 @@ void Renderer::note_window(const GuestBox& box, const GxVertex* v, const GxTextu
         add(WindowKind::Plain, {8, 20, 4, 4}, shift);
     } else if (is(kGxCmpr, 32, 40)) {
         // Place name: the right end comes first, then the rest leftwards.
-        // Its right edge lines up with the talk box at the bottom right.
-        const bool end = box.top > 300.f && near(box.width(), 19.5f, 1.5f) && near(box.height(), 40, 2);
+        // It is at the bottom or, when the talk box there needs the room, at the top.
+        // On the right its edge lines up with that of the talk box.
+        const bool end = (box.top > 300.f || near(box.top, 52, 16)) && near(box.width(), 19.5f, 1.5f) && near(box.height(), 40, 2);
         const bool known = scene_.windowCount && scene_.windows[scene_.windowCount - 1].kind == WindowKind::PlaceName;
         if (end && !known)
             add(WindowKind::PlaceName, {230, 2, 3, 3},
@@ -332,6 +339,7 @@ void Renderer::place_window_quad(SpriteCell& cell, const GxVertex* v, const GxTe
                               box.bottom <= area.bottom + 24.f;
         if (inside || pointing) {
             cell.shift = window.shift;
+            if (window.kind == WindowKind::FightBar) cell.drop = kFightBarDrop;
             return;
         }
     }
@@ -395,8 +403,15 @@ void Renderer::prepare_quad(DrawCall& d, SpriteBatch& batch, size_t first, int c
         place_talk_quad(cell, v, batch.talkPanel);
         if (batch.windows && cell.shift == 0) place_window_quad(cell, v, batch.tex);
     }
+    if (batch.base && count != 6 && guest_box(v, d.st, count, cell.box)) place_base_quad(d, batch, v);
+    // The picture of a place in a cutscene. It is wider than the 4:3 screen and slides past it: enlarge it to 16:9.
+    if (batch.place && count == 4 && guest_box(v, d.st, count, cell.box) && cell.box.left < kNarrowLeft + 2.f &&
+        cell.box.right > kNarrowRight - 2.f && cell.box.width() > kNarrowWidth + 8.f && cell.box.top < 1.f &&
+        cell.box.bottom > kGuestHeight - 1.f)
+        cell.fill = SpriteCell::Fill::Picture;
     batch.grow = false;
     if (batch.sharpen) sharpen_quad(d, batch, v, count);
+    if (batch.filler) batch.align = count == 4 && batch.rect.align_filler(v, *batch.tex, native_grid(resIndex_), cell.shift, d.st);
     if (cell.clampUv) ++scene_.clampedCells;
     if (cell.shift < 0) {
         batch.shiftLeft = (int)cell.shift;
@@ -414,6 +429,7 @@ void Renderer::write_vertex(const DrawCall& d, const SpriteBatch& batch, const G
     const SpriteRect& rect = batch.rect;
     const float* viewport = d.st.viewport;
     float pos[4] = {v.pos[0], v.pos[1], v.pos[2], v.pos[3]};
+    bool inner = false;  // edge of a bar in the middle of the screen
     if (batch.align)
         for (int j = 0; j < 2; ++j) pos[j] += rect.snap[j][v.pos[j] == rect.edge[j] ? 0 : 1];
     if (batch.grow) {
@@ -424,11 +440,25 @@ void Renderer::write_vertex(const DrawCall& d, const SpriteBatch& batch, const G
         pos[1] += v.pos[1] == rect.edge[1] ? y : -y;
     }
     if (cell.shift != 0) pos[0] += 2.f * cell.shift * pos[3] / viewport[2];
+    if (cell.fill != SpriteCell::Fill::None) {
+        const float x = viewport[0] + (.5f + .5f * pos[0] / pos[3]) * viewport[2] - kGuestCentre;
+        const float y = viewport[1] + (.5f - .5f * pos[1] / pos[3]) * viewport[3] - kGuestHeight * .5f;
+        constexpr float kMore = kGuestWidth / kNarrowWidth - 1.f;
+        const bool bar = cell.fill >= SpriteCell::Fill::BarLeft;
+        if (!bar || std::abs(x) > kGuestCentre * .5f) pos[0] += 2.f * x * kMore * pos[3] / viewport[2];
+        else inner = true;
+        if (cell.fill == SpriteCell::Fill::Picture) pos[1] -= 2.f * y * kMore * pos[3] / viewport[3];
+    }
+    if (cell.drop != 0) pos[1] -= 2.f * cell.drop * pos[3] / viewport[3];
     std::memcpy(out, pos, 16);
     for (int k = 0; k < 4; k++) out[16 + k] = color_byte(v.col[0][k]);
     for (int k = 0; k < 4; k++) out[20 + k] = color_byte(v.col[1][k]);
     const uint32_t nuv = d.traits.nuv;
     std::memcpy(out + 24, v.uv, 12 * nuv);
+    if (inner && nuv) {
+        const float u = v.uv[0][0] + cell.uExtend;
+        std::memcpy(out + 24, &u, 4);
+    }
     if (cell.clampUv && nuv) {
         const float uv[2] = {std::clamp(v.uv[0][0], cell.uvLow[0], cell.uvHigh[0]),
                              std::clamp(v.uv[0][1], cell.uvLow[1], cell.uvHigh[1])};
@@ -447,7 +477,11 @@ void Renderer::upload_sprite_vertices(Slot& s, DrawCall& d) {
         write_vertex(d, batch, verts[index], out);
         out += d.stride;
     };
-    if (d.ev.prim == GxPrim::Quads) {
+    if (batch.base && scene_.figurePass && d.ev.prim != GxPrim::Quads) {
+        batch.cell.shift = figureShift_;
+        (figureShift_ < 0 ? batch.shiftLeft : batch.shiftRight) = (int)figureShift_;
+        for (size_t i = 0; i < d.vertexCount; i++) put(i);
+    } else if (d.ev.prim == GxPrim::Quads) {
         for (size_t quad = 0; quad + 3 < verts.size(); quad += 4) {
             if (batch.any()) prepare_quad(d, batch, quad, 4);
             for (int corner : {0, 1, 2, 0, 2, 3}) put(quad + corner);
@@ -455,7 +489,8 @@ void Renderer::upload_sprite_vertices(Slot& s, DrawCall& d) {
     } else {
         const bool strip = d.ev.prim == GxPrim::TriangleStrip || d.ev.prim == GxPrim::TriangleFan;
         const bool twoTriangles = d.ev.prim == GxPrim::Triangles && d.vertexCount == 6 && !d.st.perspective;
-        if (batch.any() && strip && d.vertexCount == 4) prepare_quad(d, batch, 0, 4);
+        const bool line = batch.base && d.vertexCount == 2;
+        if (batch.any() && ((strip && d.vertexCount == 4) || line)) prepare_quad(d, batch, 0, int(d.vertexCount));
         else if (batch.any() && twoTriangles) prepare_quad(d, batch, 0, 6);
         for (size_t i = 0; i < d.vertexCount; i++) put(i);
     }

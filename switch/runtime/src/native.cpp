@@ -23,8 +23,9 @@
 #include <vector>
 #endif
 
-#include "fepor/rt.h"
+#include "fepor/port_hooks.h"
 #include "fepor/ppc.h"
+#include "fepor/rt.h"
 
 #pragma clang fp contract(off)
 
@@ -638,3 +639,56 @@ NATIVE(8021f750, set_vtx_descv)
 NATIVE(8021fe4c, set_vtx_attr_fmtv)
 NATIVE(80063614, keyframes)
 NATIVE(8000c0c0, find_entry)
+
+fepor::Unpacking fepor::unpack_part(uint8_t* ram, Unpacking at, uint32_t end) {
+    constexpr uint32_t kPart = 16384, kLongest = 18;  // bytes
+    constexpr uint32_t kMask = 0x3FFFFFFFu;
+    const uint32_t first = at.to & kMask;
+    uint32_t in = at.from & kMask, out = first;
+    end &= kMask;
+    if (end > kRamSize || out >= end || in >= kRamSize) return at;
+    const uint32_t stop = end - out > kPart + kLongest ? out + kPart : end - kLongest;
+    if (end - out <= kLongest) return at;
+    uint32_t left = at.left & 0xFFu, flags = at.flags & 0xFFu;
+    while (out < stop && in < kRamSize - 32) {
+        if (left == 0) {
+            flags = ram[in++];
+            left = 8;
+        }
+        if (flags & 0x80u) {
+            const uint32_t length = (ram[in] >> 4) + 3u;
+            const uint32_t back = ((ram[in] & 0xFu) << 8 | ram[in + 1]) + 1u;
+            if (back > out) break;
+            in += 2;
+            uint8_t* const to = ram + out;
+            const uint8_t* const from = to - back;
+            // Only the bytes of the copy are written: the packed file may lie right behind.
+            if (back < length) {
+                for (uint32_t i = 0; i < length; i++) to[i] = from[i];
+            } else if (length >= 8) {
+                uint64_t a, b, c;
+                std::memcpy(&a, from, 8);
+                std::memcpy(&b, from + (length >= 16 ? 8 : 0), 8);
+                std::memcpy(&c, from + length - 8, 8);
+                std::memcpy(to, &a, 8);
+                std::memcpy(to + (length >= 16 ? 8 : 0), &b, 8);
+                std::memcpy(to + length - 8, &c, 8);
+            } else if (length >= 4) {
+                uint32_t a, b;
+                std::memcpy(&a, from, 4);
+                std::memcpy(&b, from + length - 4, 4);
+                std::memcpy(to, &a, 4);
+                std::memcpy(to + length - 4, &b, 4);
+            } else {
+                for (uint32_t i = 0; i < length; i++) to[i] = from[i];
+            }
+            out += length;
+        } else {
+            ram[out++] = ram[in++];
+        }
+        flags = flags << 1 & 0xFFu;
+        left--;
+    }
+    fepor_ticks = 1;  // the game's loop looks for interrupts next
+    return {at.from + (in - (at.from & kMask)), at.to + (out - first), left, extsb(flags)};
+}

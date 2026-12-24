@@ -22,6 +22,11 @@ struct MenuState {
     std::atomic<int> film{1};       // remove the movies' interlacing lines (movie_film.h)
     std::atomic<int> skiplogos{0};  // applied to the guest at boot
     std::atomic<int> menuhold{1};   // Minus opens the menu 0 when pressed, 1 when held
+    std::atomic<int> spells{1};     // pictures in between while the game runs at 30 steps per second
+    std::atomic<int> smaa{0};       // smooth the edges of the 3D scene (render_effects.cpp)
+    std::atomic<int> aniso{2};      // anisotropic filtering: 0 off, then 2, 4, 8 and 16 samples
+    std::atomic<int> crt{0};        // 1 scanlines, 2 with curved glass and phosphor stripes
+    std::atomic<int> border{1};     // stone borders beside 4:3 scenes
     std::atomic<int> forecast{1};   // hit, damage and crit in battle scenes
     std::atomic<bool> confirm{false}, save{false};
     std::atomic<bool> quit{false};  // "Exit game": leave the main loop
@@ -46,8 +51,8 @@ const char* resolution_label(int index);  // "480P", "720P", "1080P"
 struct MenuImage {
     int w, h;
 };
-constexpr int kMenuMaxW = 930;
-constexpr int kMenuMaxH = 800;
+constexpr int kMenuMaxW = 1050;
+constexpr int kMenuMaxH = 870;
 MenuImage menu_render(uint8_t* pixels, bool open, bool big, bool docked);
 
 }  // namespace fepor_nx

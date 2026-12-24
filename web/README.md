@@ -5,6 +5,7 @@ A page that builds the port from your disc image without installing anything. It
 
 1. reads `main.dol` from the `.iso`, checks it and applies the 16:9 code
 2. runs `fepor-recomp`, compiled to WebAssembly, and applies `switch/port_edits.txt`
+   and the step of `tools/trim_calls.py` (`web/lib/trim.js`)
 3. compiles and optimises the game code with Clang (also WebAssembly), several pieces at a time
 4. links it with the rest of the port, which is compiled in advance because it has no game code in it
 5. saves `fepor-nx.nro` and your disc image to the SD card or as a `.zip`

@@ -77,6 +77,10 @@ bool Renderer::create() {
         log_printf("render: EFB copy targets creation failed\n");
         return false;
     }
+    if (!create_effects()) {
+        log_printf("render: effect images failed\n");
+        return false;
+    }
     log_printf("render: EFB ok\n");
     if (!create_overlay_images()) {
         log_printf("render: overlay image failed\n");
@@ -160,7 +164,9 @@ bool Renderer::create_memory() {
 bool Renderer::create_overlay_images() {
     const ImageSpec menu{DkImageFormat_RGBA8_Unorm, 0, kMenuMaxW, kMenuMaxH};
     const ImageSpec forecast{DkImageFormat_RGBA8_Unorm, 0, kForecastMaxW, kForecastMaxH};
-    return overlayPool_.create(device_, 4u << 20) && overlayPool_.make(device_, menu, overlayImg_, overlayView_) &&
+    const ImageSpec border{DkImageFormat_RGBA8_Unorm, 0, kBorderMaxW, kBorderMaxH};
+    return overlayPool_.create(device_, 9u << 20) && overlayPool_.make(device_, border, borderImg_, borderView_) &&
+           overlayPool_.make(device_, menu, overlayImg_, overlayView_) &&
            overlayPool_.make(device_, forecast, forecastImg_, forecastView_);
 }
 
@@ -203,6 +209,7 @@ void Renderer::destroy() {
     efbPool_.destroy();
     copyPool_.destroy();
     overlayPool_.destroy();
+    effectPool_.destroy();
     imgPool_.destroy();
     destroy_block(miscMem_);
     destroy_block(codeMem_);
@@ -288,13 +295,18 @@ bool Renderer::init_descriptors() {
     for (uint32_t i = 0; i < kCopySlots; i++) put_image(kDescCopyBase + i, copyImages_[i].view);
     put_image(kDescOverlay, overlayView_);
     put_image(kDescForecast, forecastView_);
+    put_image(kDescBorder, borderView_);
+    upload_effect_tables(cb);
+    for (uint32_t i = 0; i < kEffectImages; i++) put_image(kDescEffects + i, effects_[i].view);
 
     static constexpr DkWrapMode kWrapModes[3] = {DkWrapMode_ClampToEdge, DkWrapMode_Repeat, DkWrapMode_MirroredRepeat};
     static constexpr DkMipFilter kMipFilters[3] = {DkMipFilter_None, DkMipFilter_Nearest, DkMipFilter_Linear};
+    static constexpr float kAnisotropy[kAnisotropyModes] = {1.f, 2.f, 4.f, 8.f, 16.f};
     for (int wrapS = 0; wrapS < 3; wrapS++)
         for (int wrapT = 0; wrapT < 3; wrapT++)
             for (int linear = 0; linear < 2; linear++)
-                for (int mip = 0; mip < 3; mip++) {
+                for (uint32_t kind = 0; kind < 1 + 2 * kAnisotropyModes; kind++) {
+                    const uint32_t mip = kind ? 1 + (kind - 1) % 2 : 0, anisotropy = kind ? (kind - 1) / 2 : 0;
                     DkSampler sampler;
                     dkSamplerDefaults(&sampler);
                     sampler.minFilter = sampler.magFilter = linear ? DkFilter_Linear : DkFilter_Nearest;
@@ -302,9 +314,10 @@ bool Renderer::init_descriptors() {
                     sampler.wrapMode[0] = kWrapModes[wrapS];
                     sampler.wrapMode[1] = kWrapModes[wrapT];
                     sampler.wrapMode[2] = DkWrapMode_Repeat;
+                    if (linear) sampler.maxAnisotropy = kAnisotropy[anisotropy];
                     DkSamplerDescriptor desc;
                     dkSamplerDescriptorInitialize(&desc, &sampler);
-                    const uint32_t id = sampler_id(wrapS, wrapT, linear != 0, mip);
+                    const uint32_t id = sampler_id(wrapS, wrapT, linear != 0, mip, anisotropy);
                     dkCmdBufPushData(cb, miscGpu_ + kMiscSamplerSet + id * kDescSize, &desc, kDescSize);
                 }
     dkCmdBufBarrier(cb, DkBarrier_Fragments, DkInvalidateFlags_Image);
@@ -381,10 +394,11 @@ bool Renderer::set_resolution(int index) {
     frameActive_ = false;
     efbPool_.destroy();
     copyPool_.destroy();
+    effectPool_.destroy();
     resIndex_ = index;
     update_efb_dims();
     if (!efbPool_.create(device_, efb_pool_size()) || !create_efb() || !copyPool_.create(device_, copy_pool_size()) ||
-        !create_copies()) {
+        !create_copies() || !create_effects()) {
         log_printf("render: internal resolution change failed\n");
         return false;
     }

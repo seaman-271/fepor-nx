@@ -88,6 +88,7 @@ struct Event {
 
     // Copy (EFB -> texture). id is also used by later Draw items.
     int64_t copy_id = 0;
+    bool half_rate = false;  // Present: the game waits for every second refresh (big spells)
     bool omit_swap = false;  // still execute all rendering and copy commands
     // Copy, Clear and Present rectangle
     uint32_t x = 0, y = 0, w = 0, h = 0;

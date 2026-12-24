@@ -20,12 +20,16 @@ This is a fan project and has nothing to do with Nintendo or Intelligent Systems
 
 ## What works
 
-I've played from the prologue into chapter 2 on a real Switch, mostly at 60 FPS on stock clocks. It
-can dip while a map or battle loads. I haven't played past chapter 2 on it yet.
+It runs mostly at 60 FPS on stock clocks. It can dip while a map or battle loads. I've played the first
+chapters and parts of later ones (up to around chapter 12) on a real Switch, but not the whole game, so
+later chapters may still have bugs I haven't seen.
 
 - Hit, damage and crit stay on screen during a fight, with a red x2 for a unit that attacks twice. This
   works with battle animations on or off, and can be turned off.
-- Saves are `.gci` files, so you can move them to and from Dolphin
+- L shows the range of every enemy on the map. The darker the red, the more enemies can reach that tile.
+- Saves are `.gci` files, so you can move them to and from Dolphin. There are six memory cards to switch
+  between.
+- Buttons can be remapped, and the C-stick inverted
 - L + R + Plus resets to the title without closing the game
 - The logos at startup can be skipped
 - Textures can be dumped and replaced
@@ -42,6 +46,10 @@ move out toward the sides of the screen instead:
 - HP bars and name plates in battle, and in fights on the map
 - the command menu, item and trade lists, unit window, combat forecast and place names on the map
 - the portrait text boxes when units talk on the map
+- the base and battle preparation menus
+
+Conversations in front of a painted background are still 4:3. The sides can show stone borders made from
+the game's own artwork, or stay black.
 
 ## Graphics
 
@@ -51,6 +59,10 @@ move out toward the sides of the screen instead:
   cuts off the top and bottom). Deinterlacing can be turned on or off.
 - Text has its own scaling filter, and so do portraits and icons: area (smooth, the default), nearest
   (sharp pixels) or bilinear (softer).
+- Anisotropic filtering keeps the ground sharp at a distance: off, 2x, 4x (the default), 8x or 16x.
+- SMAA smooths jagged edges on maps and in battles. It's off by default because it takes GPU time.
+- CRT filter: scanlines, or a curved tube with phosphor stripes. Off by default.
+- Spell effects can run at 60 FPS instead of 30.
 
 All of this is in the settings menu. Hold Minus to open it, or change it to a single press in the
 System tab.
@@ -104,10 +116,13 @@ To update, build again and replace `switch/fepor-nx/fepor-nx.nro`. Your saves an
 | A, B, X, Y | A, B, X, Y |
 | Sticks, D-pad | Same |
 | ZL / ZR | L / R |
+| L | Show all enemy ranges |
 | R | Z |
 | Plus | Start |
 | Hold Minus | Settings (or press, see above) |
 | L + R + Plus | Soft reset (you lose unsaved progress) |
+
+You can change the buttons in the Controls tab of the settings.
 
 ## Building without the script
 

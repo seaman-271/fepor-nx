@@ -16,6 +16,9 @@ constexpr float kNarrowLeft = 76.f, kNarrowRight = 532.f;  // edges of a 4:3 pic
 constexpr float kNarrowWidth = kNarrowRight - kNarrowLeft;
 // Elements at the sides of the 4:3 layout move this far to reach the screen's sides.
 constexpr float kMoveLeft = -61.f, kMoveRight = 62.f;
+// The HP bars of a fight on the map move down to the bottom edge, away from the
+// units: 138 lines of 720, a whole number of pixels at every resolution.
+constexpr float kFightBarDrop = 138.f * kGuestHeight / 720.f;
 
 // GX texture formats.
 enum GxFormat : uint8_t {
@@ -64,6 +67,11 @@ bool guest_box(const fepor::rt::GxVertex* v, const fepor::rt::GxRenderState& st,
 // from sampling the neighbours on a shared texture.
 struct SpriteCell {
     float shift = 0;  // guest pixels to the right
+    float drop = 0;   // guest pixels down
+    // Pictures of the base that fill the wide screen (render_base.cpp).
+    enum class Fill : uint8_t { None, Picture, Width, BarLeft, BarRight };
+    Fill fill = Fill::None;
+    float uExtend = 0;  // of the inner edge of a bar
     float uvLow[2]{}, uvHigh[2]{};
     GuestBox box;  // when hasBox
     bool clampUv = false, hasBox = false;
@@ -95,6 +103,9 @@ struct SpriteRect {
     SpriteKind classify(const fepor::rt::GxVertex* v, int count, const fepor::rt::GxRenderState& st,
                         const fepor::rt::GxTextureDesc& tex, const SpriteHints& hints);
     void align_pixels(const NativeGrid& grid, float shift, const fepor::rt::GxRenderState& st, float w);
+    // Start on the pixel the left and top edges touch, even when they miss its centre.
+    bool align_filler(const fepor::rt::GxVertex* v, const fepor::rt::GxTextureDesc& tex, const NativeGrid& grid,
+                      float shift, const fepor::rt::GxRenderState& st);
     // Shown at the texture's full size.
     bool whole(const fepor::rt::GxTextureDesc& tex, float tolerance) const {
         return std::abs(texels[0] - tex.width) < tolerance && std::abs(texels[1] - tex.height) < tolerance;

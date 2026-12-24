@@ -47,6 +47,7 @@ void Renderer::read_gpu_timing(Slot& s) {
     stats_.gpuBusyNs += busy;
     stats_.gpuPeakNs = std::max(stats_.gpuPeakNs, busy);
     stats_.gpuWorkNs += work;
+    gpuTypicalNs_ += (int64_t(work) - gpuTypicalNs_) / 8;
     stats_.gpuWorkPeakNs = std::max(stats_.gpuWorkPeakNs, work);
     if (end > presentStart) stats_.gpuPresentNs += end - presentStart;
     ++stats_.gpuFrames;

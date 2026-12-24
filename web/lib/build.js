@@ -74,6 +74,24 @@ export class Pool {
 
 const pick = (map, test) => [...map].filter(([name]) => test(name));
 
+/** The step of tools/trim_calls.py, for every generated unit. */
+function trim(units, signal) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./trim_worker.js', import.meta.url), { type: 'module' });
+    const finish = (settle, value) => {
+      worker.terminate();
+      signal?.removeEventListener('abort', abort);
+      settle(value);
+    };
+    const abort = () => finish(reject, new Cancelled());
+    signal?.addEventListener('abort', abort);
+    if (signal?.aborted) return abort();
+    worker.onerror = (event) => finish(reject, new Error(event.message || 'the browser stopped a build step'));
+    worker.onmessage = ({ data }) => finish(resolve, data);
+    worker.postMessage(units);
+  });
+}
+
 /**
  * kit: { info, files, llvm, recomp } from kit.js. report(stage, fraction, text) follows progress;
  * stages: 'translate', 'compile', 'optimise', 'link'.
@@ -97,6 +115,7 @@ export async function buildNro({ dol, kit, jobs, signal, report, verify = true }
   const units = new Map([...lifted].map(([name, data]) => [name.slice('/out/generated/'.length), data]));
   units.delete('CMakeLists.txt');
   if (verify) await applyEdits(units, new TextDecoder().decode(files.get('/port_edits.txt')));
+  for (const [name, data] of await trim(new Map(pick(units, (name) => /^unit_\d+\.cpp$/.test(name))), signal)) units.set(name, data);
   report('translate', 1);
 
   // Compile. functions.h goes along with every unit.

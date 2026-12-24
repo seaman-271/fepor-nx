@@ -27,14 +27,18 @@ namespace fepor::rt {
 
 namespace {
 
-// A transparent palette key can carry bright pink RGB. Bilinear sampling
-// mixes those hidden colours before blending. Borrow RGB from a visible
+// The see-through pixels of the game's pictures are often bright pink, and those
+// of its windows bright green (AADD77). Bilinear sampling mixes these hidden
+// colours in before blending, which drew thin lines along the edges. Borrow RGB from a visible
 // neighbour, preserving every alpha value, including translucent pixels.
-static void clean_hidden_pink(uint8_t* p, unsigned w, unsigned h) {
+static void clean_hidden_colours(uint8_t* p, unsigned w, unsigned h) {
     for (unsigned y = 0; y < h; ++y)
         for (unsigned x = 0; x < w; ++x) {
             uint8_t* a = p + 4 * (y * w + x);
-            if (a[3] || a[0] < 112 || a[2] < 90 || a[0] < a[1] + 45 || a[2] < a[1] + 35) continue;
+            if (a[3]) continue;
+            const bool pink = a[0] >= 112 && a[2] >= 90 && a[0] >= a[1] + 45 && a[2] >= a[1] + 35;
+            const bool green = a[0] == 0xAA && a[1] == 0xDD && a[2] == 0x77;
+            if (!pink && !green) continue;
             const uint8_t* best = nullptr;
             for (unsigned j = y ? y - 1 : 0; j < h && j <= y + 1; ++j)
                 for (unsigned i = x ? x - 1 : 0; i < w && i <= x + 1; ++i) {
@@ -235,6 +239,9 @@ struct EfbCopy {
     int64_t id = 0;
 };
 
+// The game's word with its frame flags, big-endian. Bit 0: 30 frames per second.
+constexpr uint32_t kFrameFlags = 0x003682A4u;
+
 class FrameSink final : public GxSink {
 public:
     explicit FrameSink(std::shared_ptr<FrameQueue> q) : q_(std::move(q)) {
@@ -287,6 +294,7 @@ public:
         if (c.to_xfb) {
             Event ev;
             ev.kind = EventKind::Present;
+            ev.half_rate = (ram[kFrameFlags + 3] & 1u) != 0;
             ev.x = c.x;
             ev.y = c.y;
             ev.w = c.width;
@@ -688,7 +696,7 @@ private:
         if (!snap->tiled_i8 && d.width <= 256 && d.height <= 256 &&
             (indexed || d.format == 5 || d.format == 6) &&  // CMPR's transparent texels are black
             snap->rgba.size() == size_t(d.width) * d.height * 4)
-            clean_hidden_pink(snap->rgba.data(), d.width, d.height);
+            clean_hidden_colours(snap->rgba.data(), d.width, d.height);
         if (d.format == 14 && d.width == 152 && d.height == 56 && snap->rgba.size() == 152u * 56 * 4)
             close_panel_joint(snap->rgba.data());
         cache_bytes_ += snap->rgba.size();

@@ -5,7 +5,16 @@
 #include <cstdio>
 #include <cstring>
 
+#include "fepor/port_hooks.h"
 #include "fepor/rt.h"
+
+#ifdef __SWITCH__
+#include <switch.h>
+#else
+#include <chrono>
+#include <cstdlib>
+#include <thread>
+#endif
 
 namespace fepor::rt {
 namespace {
@@ -151,3 +160,29 @@ void intr_poll(fepor::Context* c) {
 }
 
 }  // namespace fepor::rt
+
+void fepor::rest(const Context& c) {
+    // The game's threads wait by letting each other run, over and over. When this
+    // thread's turn comes back at once a few times in a row, all of them wait.
+    constexpr uint64_t kQuickNs = 40'000;
+    constexpr int kQuickTurns = 4;
+    constexpr int64_t kRestNs = 100'000;  // interrupts are looked for every 200 us at most
+    constexpr uint32_t kInterruptsOn = 0x8000u;  // in the MSR
+    static uint64_t last = 0;
+    static int quick = 0;
+    const uint64_t now = rt::now_ns();
+    quick = now - last < kQuickNs ? quick + 1 : 0;
+    last = now;
+    if (quick < kQuickTurns || (c.msr & kInterruptsOn) == 0 || rt::machine().hw.interrupt_pending_at(now)) return;
+#ifdef __SWITCH__
+    svcSleepThread(kRestNs);
+#else
+    static const bool on = std::getenv("FEPOR_REST") != nullptr;  // the PC tests run faster than real time
+    if (!on) return;
+    std::this_thread::sleep_for(std::chrono::nanoseconds(kRestNs));
+#endif
+    // Look for interrupts right away, not after 256 more loops.
+    last = rt::now_ns();
+    rt::g_last_irq_check = 0;
+    fepor_ticks = 1;
+}

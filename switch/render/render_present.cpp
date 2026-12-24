@@ -27,6 +27,8 @@ struct OverlayUbo {
     float x, y;
     float transparency;
     float fade;  // towards black
+    float mirror;  // 1: from right to left
+    float unused[3];
 };
 
 constexpr float kScreenAspect = 16.0f / 9.0f;
@@ -113,13 +115,14 @@ void Renderer::log_scene(bool movie, bool dialogue, bool battle) {
 // the next scene. Returns true when the picture is 4:3 and its sides, which a
 // 4:3 screen never showed, must be black.
 bool Renderer::finish_scene() {
+    note_room();
     const Scene& scene = scene_;
     const bool only2d = !scene.mapDraws && !scene.multiStageDraws;
     const bool fullPicture = only2d && scene.pictureEdges == 15;
     const bool movie = scene.movie;
     // The stats screen has the edges of a dialogue backdrop too, but it also
     // draws an outline, and it does fill the wide picture.
-    const bool dialogue = !movie && !scene.outline && fullPicture;
+    const bool dialogue = !movie && !scene.outline && !scene.base && fullPicture;
     const bool battle = scene.battleHud;
     log_scene(movie, dialogue, battle);
 
@@ -133,7 +136,12 @@ bool Renderer::finish_scene() {
     update_forecast((fight ? scene.fightAlpha : scene.hudAlpha) * (1.f - expShown_));
     forecastFade_ = scene.hudFade;
 
+    update_border(dialogue, scene.dialogueBox, scene.black);
+
     statsShown_ = scene.outline && fullPicture;
+    baseShown_ = scene.base;
+    baseWindowCount_ = scene.base ? scene.windowCount : 0;
+    std::copy_n(scene.windows, baseWindowCount_, baseWindows_);
     battleShown_ = battle;
     fightShown_ = fight;
     windowsShown_ = scene.windowCount != 0;
@@ -175,7 +183,7 @@ Renderer::PresentArea Renderer::present_area(const Event& ev, bool blackSides) c
     return area;
 }
 
-void Renderer::draw_picture(Slot& s, const PresentArea& area, int image) {
+void Renderer::draw_picture(Slot& s, const PresentArea& area, bool crt) {
     DkCmdBuf cb = s.cb;
     // End of the EFB work for this frame.
     if (timerMem_) dkCmdBufReportCounter(cb, DkCounter_Timestamp, timer_addr(s, 1));
@@ -183,7 +191,7 @@ void Renderer::draw_picture(Slot& s, const PresentArea& area, int image) {
     // previous frame's command list, so use the full barrier).
     dkCmdBufBarrier(cb, DkBarrier_Full, DkInvalidateFlags_Image);
     DkImageView screen;
-    dkImageViewDefaults(&screen, &swapImg_[image]);
+    dkImageViewDefaults(&screen, crt ? &effects_[kPicture].image : &swapImg_[swapImage_]);
     const DkScissor full{0, 0, width_, height_};
     dkCmdBufSetScissors(cb, 0, &full, 1);
     DkImageView const* targets[1] = {&screen};
@@ -208,10 +216,12 @@ void Renderer::draw_picture(Slot& s, const PresentArea& area, int image) {
 }
 
 bool Renderer::on_present(const Event& ev) {
+    if (frameActive_) smooth_scene();  // a scene without anything flat on it
     const bool movie = scene_.movie;
     const bool blackSides = finish_scene();
+    const bool stale = drops(ev);
     const bool drain = !ev.omit_swap && !movie && !menu_state().open.load() && swapDrain_.skip();
-    if (ev.omit_swap || drain) {
+    if (stale || drain) {
         // A stale frame: do its EFB work, copies included, but neither draw it
         // to the screen nor wait for the display.
         flush_list();
@@ -234,14 +244,20 @@ bool Renderer::on_present(const Event& ev) {
     const int image = dkQueueAcquireImage(gpuQueue_, swapchain_);
     const uint64_t acquireTicks = armGetSystemTick() - acquireStart;
     stats_.vsyncTicks += acquireTicks;
+    constexpr uint64_t kWaitNs = 3000000;
+    displayBehind_ = armTicksToNs(acquireTicks) >= kWaitNs || gpuDisplayWaitNs_ >= kWaitNs;
     fepor::rt::display_level(swapDrain_.waited(acquireTicks, gpuDisplayWaitNs_), fepor::rt::now_ns());
     g_render_phase.store(0, std::memory_order_relaxed);
     if (image < 0 || image >= (int)kSwapImages) {
         log_printf("render: dkQueueAcquireImage failed (%d)\n", image);
         return false;
     }
-    draw_picture(s, area, image);
+    swapImage_ = image;
+    const int crt = menu_state().crt.load(std::memory_order_relaxed);
+    draw_picture(s, area, crt != 0);
     draw_overlays(s.cb);
+    if (crt) draw_crt(s.cb, crt);
+    draw_menu(s.cb);
 
     // The present draw reads the EFB. Order those reads before the next list's
     // EFB writes: the steady unit window uploads no textures and posts its only
@@ -294,15 +310,34 @@ void Renderer::update_forecast(float alpha) {
     forecastAlpha_ = std::min(alpha, 1.f);
 }
 
+void Renderer::update_border(bool show, bool dialogueBox, float fade) {
+    borderOn_ = show && border_ready() && menu_state().border.load(std::memory_order_relaxed);
+    if (!borderOn_) return;
+    borderFade_ = fade;
+    if (borderW_ && borderH_ == height_ && borderBox_ == dialogueBox) return;
+    borderPixels_.resize(size_t(kBorderMaxW) * kBorderMaxH * 4);
+    borderW_ = (uint32_t)border_render(borderPixels_.data(), (int)height_, dialogueBox);
+    borderH_ = height_;
+    borderBox_ = dialogueBox;
+    borderDirty_ = true;
+}
+
 struct Renderer::Overlay {
     const DkImageView& view;
     uint32_t desc;
     const std::vector<uint8_t>& pixels;
     uint32_t w, h, x, y;  // one image pixel is one screen pixel
     float alpha = 1.f, fade = 0.f;
+    bool mirror = false;
 };
 
 void Renderer::draw_overlays(DkCmdBuf cb) {
+    if (borderOn_)
+        for (const bool right : {false, true})
+            draw_overlay(cb,
+                         {borderView_, kDescBorder, borderPixels_, borderW_, std::min(borderH_, uint32_t(kBorderMaxH)),
+                          right ? width_ - borderW_ : 0, 0, 1.f, borderFade_, right},
+                         borderDirty_);
     if (forecastOn_ && menu_state().forecast.load(std::memory_order_relaxed)) {
         const uint32_t w = forecastSize_.w, h = forecastSize_.h;
         draw_overlay(cb,
@@ -310,6 +345,10 @@ void Renderer::draw_overlays(DkCmdBuf cb) {
                       forecastFade_},
                      forecastDirty_);
     }
+}
+
+// The settings menu and the FPS counter, over everything else.
+void Renderer::draw_menu(DkCmdBuf cb) {
     if (overlayVisible_ && !overlayPixels_.empty()) {
         const uint32_t w = overlaySize_.w, h = overlaySize_.h;
         const uint32_t margin = height_ / 60;
@@ -337,7 +376,8 @@ void Renderer::draw_overlay(DkCmdBuf cb, const Overlay& o, bool& dirty) {
     dkCmdBufSetScissors(cb, 0, &scissor, 1);
     DkShader const* shaders[2] = {&vsQuad_, &fsOverlay_};
     dkCmdBufBindShaders(cb, DkStageFlag_GraphicsMask, shaders, 2);
-    const OverlayUbo ubo{float(o.x), float(o.y), 1.f - o.alpha, o.fade};
+    const OverlayUbo ubo{o.mirror ? float(o.x + o.w) : float(o.x), float(o.y), 1.f - o.alpha, o.fade,
+                         o.mirror ? 1.f : 0.f, {}};
     DkGpuAddr uboAddr;
     std::memcpy(alloc_ubo(sizeof ubo, uboAddr), &ubo, sizeof ubo);
     dkCmdBufBindUniformBuffer(cb, DkStage_Fragment, 0, uboAddr, sizeof ubo);

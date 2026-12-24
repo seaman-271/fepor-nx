@@ -31,6 +31,7 @@ LIBDIRS  := -L$(DEVKITPRO)/libnx/lib -L$(PIC_LIBDIR)
 SWITCH_CLANG ?= ../tools/switch-clang
 CLANG_BIN    ?= $(if $(shell command -v clang-18),clang-18,clang)
 GEN_DIR      := ../out/generated
+PYTHON       ?= python3
 export CLANG_BIN
 export DEVKITPRO
 
@@ -54,7 +55,8 @@ ifeq ($(PGO),1)
 ifeq ($(wildcard $(PGO_PROFILE)),)
 $(error PGO=1 but profile $(PGO_PROFILE) is missing; run tools/pgo_train.sh or set PGO=0)
 endif
-PGO_FLAGS := -fprofile-use=$(PGO_PROFILE) -Wprofile-instr-out-of-date -Wno-profile-instr-missing -Wno-profile-instr-unprofiled
+PGO_FLAGS := -fprofile-use=$(PGO_PROFILE) -Wprofile-instr-out-of-date -Wno-profile-instr-missing -Wno-profile-instr-unprofiled \
+             -mllvm -static-func-full-module-prefix=false
 endif
 # Profile file as a build dependency: the flag stamps below record its mtime and
 # size, so a new profile rebuilds the objects that were compiled with the old one.
@@ -100,7 +102,21 @@ $(GEN_STAMP): FORCE | $(BUILD)/gen
 	@if [ -n '$(PGO_DEP)' ]; then stat -c 'profile %Y %s' '$(PGO_DEP)' >> $@.tmp; fi
 	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 
-$(BUILD)/gen/%.o: $(GEN_DIR)/%.cpp $(GEN_STAMP) | $(BUILD)/gen
+# The recompiler saves and reloads every register around every call. trim_calls.py
+# leaves out the copies nobody reads and writes the result to $(TRIM_DIR); it only
+# touches files whose text changed.
+TRIM_DIR   := $(BUILD)/trim
+TRIM_STAMP := $(TRIM_DIR)/.done
+TRIM_UNITS := $(patsubst $(GEN_DIR)/%,$(TRIM_DIR)/%,$(GEN_UNITS))
+$(TRIM_STAMP): $(GEN_UNITS) ../tools/trim_calls.py $(GEN_STAMP) | $(BUILD)
+	$(PYTHON) ../tools/trim_calls.py $(GEN_DIR) $(TRIM_DIR)
+	@touch $@
+$(TRIM_UNITS): $(TRIM_STAMP) ;
+
+$(BUILD)/gen/dispatch.o: $(GEN_DIR)/dispatch.cpp $(GEN_STAMP) | $(BUILD)/gen
+	$(SWITCH_CLANG) $(GEN_FLAGS) -w -I$(GEN_DIR) -c $< -o $@
+
+$(BUILD)/gen/unit_%.o: $(TRIM_DIR)/unit_%.cpp include/fepor/ppc.h $(GEN_STAMP) | $(BUILD)/gen
 	$(SWITCH_CLANG) $(GEN_FLAGS) -w -I$(GEN_DIR) -c $< -o $@
 
 $(BUILD)/gen: | $(BUILD)
@@ -113,18 +129,17 @@ $(BUILD)/gen: | $(BUILD)
 # time and embedded as a byte header (uam does not run on the console).
 GAME_TARGET := fepor-nx
 ICON        ?= icon.jpg
-PYTHON      ?= python3
 uam         := $(TOOLS)/uam
 SHADER_DIR  := render/shaders
 SHADER_HEADER := $(BUILD)/shaders_embedded.h
 SHADER_SRC  := $(wildcard $(SHADER_DIR)/*.frag) $(wildcard $(SHADER_DIR)/*.vert) \
                $(wildcard $(SHADER_DIR)/*.glsl) $(wildcard $(SHADER_DIR)/*.txt) ../tools/embed_shaders.py
 
-RUNTIME_MODULES := native clock trace machine boot forecast abi sched intr hle hw gx tex tev_glsl di exi card si dsp ax ai
+RUNTIME_MODULES := native clock trace machine boot forecast enemy_range abi sched intr hle hw gx tex tev_glsl di exi card si dsp ax ai
 GAME_RT_OBJ     := $(addprefix $(BUILD)/game/rt/,$(addsuffix .o,$(RUNTIME_MODULES)))
 GAME_RENDER_OBJ := $(addprefix $(BUILD)/game/render/,$(addsuffix .o, \
-                   render_dk render_setup render_shaders render_textures render_draw render_sprites render_present \
-                   render_stats sprite_layout mesh_info image_pool frame_queue audio_out input menu forecast_panel saltynx))
+                   render_dk render_setup render_shaders render_textures render_draw render_sprites render_present render_effects smaa_tables \
+                   render_stats sprite_layout mesh_info image_pool frame_queue audio_out input menu save_cards disc_art forecast_panel side_border render_base in_between saltynx))
 GAME_MAIN_OBJ   := $(BUILD)/game/runtime_main.o
 GAME_AOT_OBJ    := $(BUILD)/aot/fp.o $(BUILD)/aot/guest_shim.o
 NXTHP_OBJ       := thirdparty/nxthp/out/nxthp.o
@@ -179,7 +194,7 @@ $(GAME_TARGET).elf: $(GAME_OBJS) $(DEKO_STAMP)
 	$(CXX) $(LDFLAGS) $(LTO_LINK) -Wl,--gc-sections -Wl,-Map,$(BUILD)/$(GAME_TARGET).map $(filter-out $(DEKO_STAMP),$^) $(LIBDIRS) $(LIBS) -o $@
 
 $(GAME_TARGET).nacp: Makefile | $(BUILD)
-	$(TOOLS)/nacptool --create "Fire Emblem: Path of Radiance" "FEPoR-Switch" "1.1.0" $@
+	$(TOOLS)/nacptool --create "Fire Emblem: Path of Radiance" "FEPoR-Switch" "1.1.6" $@
 
 $(GAME_TARGET).nro: $(GAME_TARGET).elf $(GAME_TARGET).nacp $(ICON) Makefile
 	$(TOOLS)/elf2nro $< $@ --nacp=$(GAME_TARGET).nacp --icon=$(ICON)

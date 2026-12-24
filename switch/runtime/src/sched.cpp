@@ -158,6 +158,7 @@ State* g_state = nullptr;  // the guest runs on one host thread: no lock needed
 
 [[noreturn]] void sched_fatal(const char* msg) {
     log_printf("fepor: fatal: %s\n", msg);
+    log_flush();
     std::abort();
 }
 

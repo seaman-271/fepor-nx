@@ -40,11 +40,17 @@ LLVM_PROFDATA="${LLVM_PROFDATA:-$(command -v llvm-profdata-18 || command -v llvm
 rm -rf "$PGO_DATA"
 mkdir -p "$PGO_DATA" "$(dirname "$PGO_OUT")"
 
+# The same code as in the Switch build, without the register copies nobody reads.
+GEN="$PGO_WORK/gen"
+mkdir -p "$GEN"
+cp "$ROOT"/out/generated/{dispatch.cpp,functions.h} "$GEN/"
+python3 "$ROOT/tools/trim_calls.py" "$ROOT/out/generated" "$GEN" >&2
+
 echo "pgo_train: configuring $PGO_WORK" >&2
 "$CMAKE" -S "$ROOT/switch/runtime" -B "$PGO_WORK" \
-    -DCMAKE_BUILD_TYPE=Release -DFEPOR_HOST_OPT=-O2 \
+    -DCMAKE_BUILD_TYPE=Release -DFEPOR_HOST_OPT=-O2 -DGEN_DIR="$GEN" \
     -DCMAKE_CXX_COMPILER="$HOST_CLANG" \
-    -DCMAKE_CXX_FLAGS="-fprofile-generate=$PGO_DATA" >/dev/null
+    -DCMAKE_CXX_FLAGS="-fprofile-generate=$PGO_DATA -mllvm -static-func-full-module-prefix=false" >/dev/null
 "$CMAKE" --build "$PGO_WORK" -j"$(nproc 2>/dev/null || echo 4)" --target fepor-queue-test >/dev/null
 
 echo "pgo_train: training run, $PGO_SECONDS s" >&2

@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.1.6
+
+This covers everything since 1.1.0.
+
+Faster:
+
+- Chapters after chapter 2 ran much slower than the first ones. They run much better now.
+- The game code does a lot less work around every function call. This applies to every way of building the
+  port, including the web installer.
+- Shorter wait when a battle loads
+- The CPU rests when the game has nothing to do
+
+New:
+
+- L shows the range of all enemies. The darker the red, the more enemies can reach that tile. Camera
+  zoom, which was on both L and ZL, is now only on ZL.
+- Controls tab: change the buttons, invert the C-stick
+- Saves tab: switch between six memory cards
+- Spell effects at 60 FPS (can be turned off)
+- Anisotropic filtering: off, 2x, 4x, 8x or 16x. The default is 4x.
+- SMAA to smooth jagged edges, off by default
+- CRT filter: scanlines or a curved tube
+- Stone borders beside 4:3 scenes, made from the game's own artwork (can be turned off)
+- Base and battle preparation menus fill a 16:9 screen
+- With battle animations off, the forecast sits at the bottom of the screen
+
+Fixed:
+
+- Place names at the top of the screen stayed in the 4:3 area
+- The sea was cut off at the sides on maps with a ship
+- Spells only darkened the middle of the screen, and some spell effects looked broken
+- Thin lines in some windows
+
+Known problems:
+
+- There can still be a short hitch when a battle starts
+- I haven't played the whole game on a Switch
+
 ## 1.1.0
 
 New:

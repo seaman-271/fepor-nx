@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "in_between.h"
 #include "input.h"
 #include "renderer.h"
 #include "saltynx.h"
@@ -275,25 +276,91 @@ bool follow_display(Renderer& renderer) {
     return target == renderer.current_resolution() || (renderer.set_resolution(target) && renderer.resize());
 }
 
-bool handle_batch(Renderer& renderer, const std::vector<Event>& batch) {
-    const uint64_t start = armGetSystemTick();
-    unsigned handled = 0;
-    bool ok = true;
-    for (const Event& ev : batch) {
-        g_render_last_kind.store((int)ev.kind, std::memory_order_relaxed);
-        const bool present = ev.kind == EventKind::Present && !ev.omit_swap;
-        const uint64_t presentStart = present ? armGetSystemTick() : 0;
-        ok = renderer.handle(ev);
-        if (!ok) break;
-        ++handled;
-        if (!present) continue;
-        g_render_presents.fetch_add(1, std::memory_order_relaxed);
-        renderer.note_present(armGetSystemTick() - presentStart);
-        ok = follow_display(renderer);
-        if (!ok) break;
+// Hands events to the renderer, with a picture in between while the game runs at half rate.
+class Player {
+public:
+    explicit Player(Renderer& renderer) : renderer_(renderer) {}
+    bool play(std::vector<Event>& batch);
+
+private:
+    bool play_one(const Event& ev);
+    bool play_held();
+    bool has_time(uint64_t now);
+
+    Renderer& renderer_;
+    InBetween between_;
+    bool half_ = false;
+    uint64_t lastStep_ = 0;             // when the step before this one began
+    unsigned late_ = 0, resting_ = 0;  // in steps of 1/30 s
+    std::vector<Event> old_;
+
+public:
+    std::vector<Event>& old() { return old_; }  // to recycle
+};
+
+bool Player::play_one(const Event& ev) {
+    g_render_last_kind.store((int)ev.kind, std::memory_order_relaxed);
+    const bool present = ev.kind == EventKind::Present && !renderer_.drops(ev);
+    const uint64_t start = present ? armGetSystemTick() : 0;
+    if (!renderer_.handle(ev)) return false;
+    if (ev.kind == EventKind::Present) half_ = ev.half_rate && menu_state().spells.load(std::memory_order_relaxed);
+    if (!present) return true;
+    g_render_presents.fetch_add(1, std::memory_order_relaxed);
+    renderer_.note_present(armGetSystemTick() - start);
+    return follow_display(renderer_);
+}
+
+// The game waits for the renderer, so an extra picture must never slow it down. When
+// steps begin to come late there are none for two seconds.
+bool Player::has_time(uint64_t now) {
+    constexpr uint64_t kLate = 19200ull * 42;  // ticks; two refreshes are 33.4 ms
+    const bool late = lastStep_ && now - lastStep_ > kLate;
+    lastStep_ = now;
+    if (resting_) {
+        --resting_;
+        return false;
     }
-    g_render_events.fetch_add(handled, std::memory_order_relaxed);
-    renderer.note_busy(armGetSystemTick() - start);
+    late_ = late ? late_ + 4 : late_ ? late_ - 1 : 0;
+    if (late_ >= 12) {
+        late_ = 0;
+        resting_ = 60;
+        return false;
+    }
+    return renderer_.has_gpu_time();
+}
+
+bool Player::play_held() {
+    if (has_time(armGetSystemTick()) && !renderer_.drops(between_.frame().back()))
+        if (const auto* middle = between_.build())
+            for (const Event* ev : *middle)
+                if (!play_one(*ev)) return false;
+    for (const Event& ev : between_.frame())
+        if (!play_one(ev)) return false;
+    between_.advance(old_);
+    if (!half_) {
+        between_.reset(old_);
+        lastStep_ = late_ = resting_ = 0;
+        const InBetween::Report r = between_.take_report();
+        log_printf("half rate: %u pictures in between, %u jumps, %u draws paired, %u not, %u of %u too far\n", r.pictures,
+                   r.jumps, r.paired, r.single, r.far, r.moving);
+    }
+    return true;
+}
+
+bool Player::play(std::vector<Event>& batch) {
+    const uint64_t start = armGetSystemTick();
+    bool ok = true;
+    const size_t count = batch.size();
+    for (size_t i = 0; ok && i < count;) {
+        if (!half_ && !between_.holding()) {
+            ok = play_one(batch[i++]);
+            continue;
+        }
+        i += between_.collect(batch, i);
+        if (between_.ready()) ok = play_held();
+    }
+    g_render_events.fetch_add(unsigned(count), std::memory_order_relaxed);
+    renderer_.note_busy(armGetSystemTick() - start);
     return ok;
 }
 
@@ -314,6 +381,7 @@ bool run_renderer(std::shared_ptr<FrameQueue> queue, void (*on_ready)(), void (*
     input.start();
     log_printf("render: settings: internal resolution %s\n", resolution_label(renderer.current_resolution()));
     if (on_ready) on_ready();  // start the guest threads only after the renderer is up
+    Player player(renderer);
     std::vector<Event> batch;
     batch.reserve(512);
     bool ok = true;
@@ -323,8 +391,9 @@ bool run_renderer(std::shared_ptr<FrameQueue> queue, void (*on_ready)(), void (*
             queue->take(batch);
             if (batch.empty()) break;
             any = true;
-            ok = handle_batch(renderer, batch);
+            ok = player.play(batch);
             queue->recycle(batch);  // returns the vertex buffers to the guest side
+            if (!player.old().empty()) queue->recycle(player.old());
         }
         if (!ok) break;
         renderer.update_menu();

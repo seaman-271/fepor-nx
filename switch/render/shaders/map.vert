@@ -103,16 +103,16 @@ void main() {
     v_uv1=v_uv2=v_uv3=v_uv4=v_uv5=v_uv6=v_uv7=vec3(0,0,1);
     if(V.nm[1].w>=2.0) v_uv1=coord(1,p,n,col.rgb,a,b);
     if(V.nm[1].w>=3.0) v_uv2=coord(2,p,n,col.rgb,a,b);
-    if(V.nm[1].w==5.0) {
-        v_uv3=coord(3,p,n,col.rgb,a,b);
-        v_uv4=coord(4,p,n,col.rgb,a,b);
-    }
+    if(V.nm[1].w>=4.0) v_uv3=coord(3,p,n,col.rgb,a,b);
+    if(V.nm[1].w>=5.0) v_uv4=coord(4,p,n,col.rgb,a,b);
     if(V.pick.x==1.0) v_uv0=v_uv1;
     if(V.pick.x==2.0) v_uv0=v_uv2;
     float w=-view.z;
     vec2 xy=vec2(V.proj[0].x*view.x+V.proj[0].z*view.z,V.proj[1].y*view.y+V.proj[1].z*view.z);
     float z=V.proj[2].z*view.z+V.proj[2].w;
-    float depth=clamp(((w!=0.0?z/w:0.0)*V.depth.x+V.depth.y)/16777215.0,0.0,1.0);
+    // Not clamped here: a triangle that reaches behind the camera would get a tilted
+    // depth. The rasterizer clamps per pixel (depthClampEnable).
+    float depth=((w!=0.0?z/w:0.0)*V.depth.x+V.depth.y)/16777215.0;
     vec2 screen=V.vp.xy+(vec2(0.5)+xy*(1.0/w)*vec2(0.5,-0.5))*V.vp.zw;
     gl_Position=vec4((screen.x/V.efb.x-1.0)*w,(1.0-screen.y/264.0)*w,depth*w,w);
 #ifdef FOG

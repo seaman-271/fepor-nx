@@ -11,10 +11,11 @@ namespace fepor_nx {
 
 using fepor::rt::log_printf;
 
-uint32_t sampler_id(uint8_t wrapS, uint8_t wrapT, bool linear, uint32_t mip) {
+uint32_t sampler_id(uint8_t wrapS, uint8_t wrapT, bool linear, uint32_t mip, uint32_t anisotropy) {
     // GX: 0 clamp, 1 repeat, 2 mirror. Anything else clamps.
     const uint32_t s = wrapS <= 2 ? wrapS : 0, t = wrapT <= 2 ? wrapT : 0;
-    return (s * 3 + t) * 2 + (linear ? 1 : 0) + kSamplersPerMipMode * (mip > 2 ? 0 : mip);
+    const uint32_t kind = mip == 0 || mip > 2 ? 0 : mip + 2 * (anisotropy < kAnisotropyModes ? anisotropy : 0);
+    return (s * 3 + t) * 2 + (linear ? 1 : 0) + kSamplersPerMipMode * kind;
 }
 
 void Renderer::reset_textures() {

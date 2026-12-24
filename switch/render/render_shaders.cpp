@@ -74,7 +74,8 @@ bool Renderer::load_shaders() {
         LOAD_BOTH(direct_5, fsDirect_[0][3], fsDirect_[1][3]) && LOAD_BOTH(direct_3b, fsDirect3b_[0], fsDirect3b_[1]) &&
         LOAD_KIND(fepor_tev5_frag, kTev5) && LOAD_KIND(fepor_tev4_frag, kTev4) && LOAD_KIND(fepor_tev3_frag, kTev3) &&
         LOAD_KIND(fepor_tev2_frag, kTev2) && LOAD(efb_copy_frag, fsCopy_) && LOAD(present_frag, fsPresent_) &&
-        LOAD(overlay_frag, fsOverlay_);
+        LOAD(overlay_frag, fsOverlay_) && LOAD(smaa_edges_frag, fsSmaaEdges_) &&
+        LOAD(smaa_weights_frag, fsSmaaWeights_) && LOAD(smaa_blend_frag, fsSmaaBlend_) && LOAD(crt_frag, fsCrt_);
     // Without a direct shader this formula takes the generic path.
     for (auto& kinds : fsByKind_) kinds[kTev3b] = kinds[kGeneric];
     return loaded;

@@ -7,6 +7,7 @@
 //   render_draw.cpp      one GX draw
 //   render_sprites.cpp   2D draws: sharp pixels, and the 16:9 layout of the UI
 //   render_present.cpp   EFB copies, showing a frame, overlays
+//   render_effects.cpp   SMAA and the CRT filter
 //   render_stats.cpp     GPU timing and the log lines every two seconds
 #pragma once
 
@@ -23,6 +24,7 @@
 
 #include "fepor/rt.h"
 #include "forecast_panel.h"
+#include "side_border.h"
 #include "frame_queue.h"
 #include "image_pool.h"
 #include "menu.h"
@@ -75,18 +77,23 @@ constexpr uint32_t kCodeMemSize = 6u << 20;  // every shader twice: without and 
 // ---- Image and sampler descriptors, in the misc block
 constexpr uint32_t kMaxImageDescs = 4096;
 constexpr uint32_t kSamplersPerMipMode = 18;  // wrap and filter combinations
-constexpr uint32_t kNumSamplers = 3 * kSamplersPerMipMode;
+constexpr uint32_t kAnisotropyModes = 5;  // 1, 2, 4, 8 and 16 samples, for textures with mip levels
+constexpr uint32_t kNumSamplers = (1 + 2 * kAnisotropyModes) * kSamplersPerMipMode;
 constexpr uint32_t kCopySlots = 32;
 constexpr uint32_t kDescWhite = 0;
 constexpr uint32_t kDescEfb = 1;
 constexpr uint32_t kDescCopyBase = 2;
 constexpr uint32_t kDescOverlay = kDescCopyBase + kCopySlots;
 constexpr uint32_t kDescForecast = kDescOverlay + 1;
-constexpr uint32_t kDescTexBase = kDescForecast + 1;
+constexpr uint32_t kDescBorder = kDescForecast + 1;
+constexpr uint32_t kDescEffects = kDescBorder + 1;
+constexpr uint32_t kEffectImages = 5;
+constexpr uint32_t kDescTexBase = kDescEffects + kEffectImages;
 constexpr uint32_t kMiscImageSet = 0;          // 4096 * 32 bytes
-constexpr uint32_t kMiscSamplerSet = 0x20000;  // 64 * 32 bytes
-constexpr uint32_t kMiscWhite = 0x21000;       // 4 bytes of white pixels
+constexpr uint32_t kMiscSamplerSet = 0x20000;  // 256 * 32 bytes
+constexpr uint32_t kMiscWhite = 0x21c00;       // 4 bytes of white pixels
 constexpr uint32_t kDescSize = sizeof(DkImageDescriptor);
+static_assert(kMiscSamplerSet + kNumSamplers * kDescSize <= kMiscWhite, "samplers fit their block");
 static_assert(sizeof(DkImageDescriptor) == 32 && sizeof(DkSamplerDescriptor) == 32, "descriptor size");
 
 // ---- Uniform blocks. The layouts match the shaders (std140).
@@ -177,8 +184,9 @@ struct DrawTraits {
 struct DrawCall;
 struct SpriteBatch;
 
-// Sampler descriptor id. The wrap modes are GX numbers; mip: 0 none, 1 nearest level, 2 linear.
-uint32_t sampler_id(uint8_t wrapS, uint8_t wrapT, bool linear, uint32_t mip = 0);
+// Sampler descriptor id. The wrap modes are GX numbers; mip: 0 none, 1 nearest level, 2 linear;
+// anisotropy: 0 to 4, only with mip.
+uint32_t sampler_id(uint8_t wrapS, uint8_t wrapT, bool linear, uint32_t mip = 0, uint32_t anisotropy = 0);
 
 class Renderer {
 public:
@@ -192,10 +200,18 @@ public:
     // 2: 1080p, 1: 720p. In handheld a 1080p image is scaled to the panel by the display hardware.
     static int display_target() { return docked() || menu_state().docked.load(std::memory_order_relaxed) ? 2 : 1; }
     int current_resolution() const { return resIndex_; }
+    // An old picture is left out only when the display is what everyone waits
+    // for. With a busy GPU, leaving it out would save nothing: it is already drawn.
+    bool drops(const Event& ev) const { return ev.omit_swap && displayBehind_; }
     bool set_resolution(int index);
     void update_menu();
     bool handle(const Event& ev);
     void poll_stats(bool force);
+    /// Whether the GPU can draw a picture for every refresh.
+    bool has_gpu_time() {
+        gpuHasTime_ = gpuTypicalNs_ < (gpuHasTime_ ? 15800000 : 14800000);
+        return gpuHasTime_;
+    }
     void note_busy(uint64_t ticks) { stats_.busyTicks += ticks; }
     void note_present(uint64_t ticks) { stats_.presentTicks += ticks; }
 
@@ -354,6 +370,13 @@ private:
     void note_window(const GuestBox& box, const GxVertex* v, const GxTextureDesc& tex);
     float item_box_shift(const GuestBox& box, float shift) const;
 
+    // render_base.cpp
+    struct SideWindow;
+    void watch_flat_quad(const DrawCall& d);
+    void note_room();
+    void place_base_quad(DrawCall& d, SpriteBatch& batch, const GxVertex* v);
+    const SideWindow* base_window(const DrawCall& d, const GuestBox& box, bool hand, bool before) const;
+
     // render_present.cpp
     struct PresentArea;
     bool on_copy(const Event& ev);
@@ -361,11 +384,22 @@ private:
     bool finish_scene();
     void log_scene(bool movie, bool dialogue, bool battle);
     PresentArea present_area(const Event& ev, bool blackSides) const;
-    void draw_picture(Slot& s, const PresentArea& area, int image);
+    void draw_picture(Slot& s, const PresentArea& area, bool crt);
     void draw_overlays(DkCmdBuf cb);
+    void draw_menu(DkCmdBuf cb);
     void update_forecast(float alpha);
+    void update_border(bool show, bool dialogueBox, float fade);
     struct Overlay;
     void draw_overlay(DkCmdBuf cb, const Overlay& overlay, bool& dirty);
+
+    // render_effects.cpp
+    bool create_effects();
+    void upload_effect_tables(DkCmdBuf cb);
+    void effect_pass(DkCmdBuf cb, const DkShader& fragment, const uint32_t* images, uint32_t count, const void* ubo,
+                     uint32_t uboSize, uint32_t w, uint32_t h);
+    bool ends_scene(const DrawCall& d) const;
+    void smooth_scene();
+    void draw_crt(DkCmdBuf cb, int mode);
 
     // render_stats.cpp
     DkGpuAddr timer_addr(const Slot& s, uint32_t report) const {
@@ -386,7 +420,7 @@ private:
     uint32_t codeUsed_ = 0;
     DkGpuAddr miscGpu_ = 0;
     uint8_t* miscCpu_ = nullptr;
-    ImagePool imgPool_, efbPool_, copyPool_, overlayPool_;
+    ImagePool imgPool_, efbPool_, copyPool_, overlayPool_, effectPool_;
     DkMemBlock timerMem_ = nullptr;
     const uint8_t* timerCpu_ = nullptr;
     DkGpuAddr timerGpu_ = 0;
@@ -406,6 +440,7 @@ private:
     DkShader fsDirect_[2][4]{}, fsAffine_[2][4]{};  // 2 to 5 stages
     DkShader fsDirect3b_[2]{};
     DkShader fsCopy_{}, fsPresent_{}, fsOverlay_{};
+    DkShader fsSmaaEdges_{}, fsSmaaWeights_{}, fsSmaaBlend_{}, fsCrt_{};
     // Shaders built for one exact TEV configuration (shaders/spec_keys.txt).
     // settings.ini spec=0 keeps the generic ones.
     bool specOn_ = true;
@@ -433,11 +468,20 @@ private:
     CopyImage copyImages_[kCopySlots]{};
     uint32_t copyImgW_ = 0, copyImgH_ = 0;  // size of every copy image
 
+    // Images of render_effects.cpp. The CRT filter borrows the picture for the finished frame.
+    enum EffectImage { kPicture, kEdges, kWeights, kArea, kEnds };
+    struct {
+        DkImage image{};
+        DkImageView view{};
+    } effects_[kEffectImages];
+
     // ---- Swapchain
     DkSwapchain swapchain_ = nullptr;
     DkImage swapImg_[kSwapImages]{};
+    int swapImage_ = 0;  // the one of this frame
     uint32_t width_ = 0, height_ = 0;
     SwapDrain swapDrain_;
+    bool displayBehind_ = false;  // the last picture had to wait for the display
     unsigned drainedSwaps_ = 0, omittedSwaps_ = 0;
 
     // ---- Textures
@@ -470,8 +514,9 @@ private:
         WindowKind kind;
         float left;  // of the window itself, without the margin
         float shift;
+        GuestBox panel{};  // without the margin (screens of the base)
     };
-    static constexpr uint32_t kMaxWindows = 24;
+    static constexpr uint32_t kMaxWindows = 40;
     struct Scene {
         unsigned mapDraws = 0;         // draws with packed vertices: a 3D scene
         unsigned multiStageDraws = 0;  // three or more TEV stages
@@ -480,7 +525,16 @@ private:
         unsigned faceTiles = 0;
         bool outline = false;  // the two-stage outline, which the stats screen draws too
         bool movie = false;
+        bool smoothed = false;  // SMAA had its turn
         bool battleHud = false;
+        bool base = false;         // the room of the base, see render_base.cpp
+        bool figurePass = false;   // the next draws are the figure of a unit
+        bool buttonBar = false, wideBackdrop = false;
+        uint64_t picture = 0;      // the snapshot of a 4:3 picture
+        bool message = false;      // of the base; nothing but its text follows
+        float handShift = 0;       // of the hand that points at a choice in the base
+        bool dialogueBox = false;  // the 4:3 picture has a dialogue box below
+        float black = 0;           // opacity of a black layer over everything
         float hudAlpha = 0, hudFade = 0;           // opacity of the battle's HP bars, and of the black over them
         float expAlpha = 0;                        // the experience bar
         float fightAlpha = 0;                      // the HP bars of a fight on the map
@@ -492,6 +546,11 @@ private:
     Scene scene_;
     // The same about the previous frame.
     bool battleShown_ = false, fightShown_ = false, windowsShown_ = false, statsShown_ = false;
+    bool baseShown_ = false;
+    SideWindow baseWindows_[kMaxWindows]{};
+    uint32_t baseWindowCount_ = 0;
+    float figureShift_ = 0;
+    uint64_t room_ = 0;  // the snapshot of the picture behind the menus of the base
     // Mid-size panels that stay in the middle during a battle (the dialogue box),
     // from this frame and the one before.
     static constexpr uint32_t kMaxPanels = 16;
@@ -499,9 +558,9 @@ private:
     uint32_t panelCount_[2]{}, panelFrame_ = 0;
 
     // ---- Menu, FPS counter and forecast
-    DkImage overlayImg_{}, forecastImg_{};
-    DkImageView overlayView_{}, forecastView_{};
-    std::vector<uint8_t> overlayPixels_, forecastPixels_;
+    DkImage overlayImg_{}, forecastImg_{}, borderImg_{};
+    DkImageView overlayView_{}, forecastView_{}, borderView_{};
+    std::vector<uint8_t> overlayPixels_, forecastPixels_, borderPixels_;
     uint32_t overlayRevision_ = 0;
     bool overlayDirty_ = false, overlaySmall_ = false, overlayVisible_ = false;
     bool overlayBig_ = false, overlayDocked_ = false;
@@ -511,6 +570,9 @@ private:
     uint32_t forecastHeight_ = 0, forecastY_ = 0;
     bool forecastOn_ = false, forecastDirty_ = false;
     float forecastAlpha_ = 0, forecastFade_ = 0;
+    bool borderOn_ = false, borderDirty_ = false, borderBox_ = false;
+    uint32_t borderW_ = 0, borderH_ = 0;
+    float borderFade_ = 0;
     float hudTop_ = 0;    // guest row of the HP bars' upper edge
     float expShown_ = 0;  // highest opacity of the experience bar in this battle
 
@@ -535,6 +597,8 @@ private:
     Stats stats_;
     uint64_t statTick_ = 0, statSwitches_ = 0;
     uint64_t gpuLastEnd_ = 0;
+    int64_t gpuTypicalNs_ = 0;  // work per picture, averaged over the last few
+    bool gpuHasTime_ = true;
     uint64_t gpuDisplayWaitNs_ = 0;  // GPU wait for the swap image, last measured frame
     // Since the start.
     uint64_t skippedDraws_ = 0, copyClobbers_ = 0, texResets_ = 0;
