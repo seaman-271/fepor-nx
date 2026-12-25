@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <utility>
 
 #include "fepor/rt.h"
 
@@ -130,7 +131,7 @@ inline bool spec_candidate(const GxRenderState& st) {
 //   w[0]   stages | one<<5 | alpha compare 0<<8 | compare 1<<11 | logic<<14
 //   w[1]   swap tables, 2 bits per entry (table t, component k at bit (t*4+k)*2);
 //          tables no stage reads are zero
-//   w[2+3n] colour_env, w[3+3n] alpha_env of stage n,
+//   w[2+3n] colour_env, w[3+3n] alpha_env of stage n (both through canonical_env),
 //   w[4+3n] tex_enable | texmap<<1 | texcoord<<4 | chan<<7 | copy<<9
 // A 1-stage draw samples tex0 with the picked coordinate set at location 2
 // (the renderer moves the stage's map and scale to slot 0), so its texmap and
@@ -197,6 +198,23 @@ inline void canonical_alpha(uint32_t c0, uint32_t c1, uint32_t logic, uint32_t o
     out[2] = 0;
 }
 
+// Settings that compute the same value in the same form, so that they share one shader: d +/- lerp(a, b, c) is
+// d when a and b (or a and c) are zero, whatever the sign, and b * c when only a is. zero = the code for 0,
+// at = the lowest bit of d, width = bits per argument. tools/embed_shaders.py (canonical_env) does the same.
+inline uint32_t canonical_env(uint32_t env, uint32_t zero, uint32_t at, uint32_t width) {
+    if (((env >> 16) & 3) == 3) return env;  // a comparison
+    uint32_t c = (env >> (at + width)) & zero, b = (env >> (at + 2 * width)) & zero;
+    if (((env >> (at + 3 * width)) & zero) != zero) return env;
+    if (b == zero || c == zero) {
+        b = c = zero;
+        env &= ~(1u << 18);
+    } else if (b < c) {
+        std::swap(b, c);
+    }
+    const uint32_t mask = zero << (at + width) | zero << (at + 2 * width);
+    return (env & ~mask) | c << (at + width) | b << (at + 2 * width);
+}
+
 inline void make_key(const GxRenderState& st, uint32_t used_tex, const int32_t efb_tex[8], Key& k) {
     const uint32_t stages = std::min<uint32_t>(st.num_tev_stages, 16);
     const bool one = stages == 1;
@@ -210,8 +228,8 @@ inline void make_key(const GxRenderState& st, uint32_t used_tex, const int32_t e
         const uint32_t m = t.texmap & 7;
         const bool copy = t.tex_enable && ((used_tex >> m) & 1) && efb_tex[m] >= 0;
         const uint32_t map = one ? 0 : m, tc = one ? 0 : (t.texcoord & 7);
-        k.w[2 + 3 * n] = t.color_env & 0xFFFFFF;
-        k.w[3 + 3 * n] = t.alpha_env & 0xFFFFFF;
+        k.w[2 + 3 * n] = canonical_env(t.color_env & 0xFFFFFF, 15, 0, 4);
+        k.w[3 + 3 * n] = canonical_env(t.alpha_env & 0xFFFFFF, 7, 4, 3);
         k.w[4 + 3 * n] =
             (t.tex_enable ? 1u : 0u) | (map << 1) | (tc << 4) | ((uint32_t)(t.chan & 3) << 7) | (copy ? 1u << 9 : 0u);
         if ((t.chan & 3) < 2) tables |= 1u << (t.alpha_env & 3);

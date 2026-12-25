@@ -7,4 +7,4 @@ if ! command -v podman >/dev/null; then
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq podman >/dev/null
 fi
-exec bash ./build.sh ${FEPOR_ISO:+"$FEPOR_ISO"}
+exec bash ./build.sh ${FEPOR_ISO:+"$FEPOR_ISO"} ${FEPOR_ISO2:+"$FEPOR_ISO2"}

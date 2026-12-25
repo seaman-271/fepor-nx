@@ -4,6 +4,7 @@
 // write-gather pipe (fed to the GX decoder in gx.cpp), the EFB peek/poke
 // window, the locked cache, and the EXI/SI/DSP/DI/AI register windows.
 // Patches, cheats, save states and speed steering are left out.
+#include "fepor/port_hooks.h"
 #include "fepor/rt.h"
 #include "fepor/state_io.h"
 
@@ -515,7 +516,10 @@ void gx_record(Hw::Impl& s, const uint8_t* src, uint32_t n) {
         s.gx_gather_len = 0;
         const uint32_t reg = be32(&s.mem[kPiFifoWptr]);
         const uint32_t at = reg & 0x03FFFFE0u;
-        if (at + 32 <= kRamTotal) std::memcpy(ram + at, s.gx_gather, 32);
+        if (at + 32 <= kRamTotal) {
+            std::memcpy(ram + at, s.gx_gather, 32);
+            fepor::memory_written(at, 32);
+        }
         // The end register names the last burst of the buffer; after it the pointer wraps.
         const uint32_t next = at == (be32(&s.mem[kPiFifoEnd]) & 0x03FFFFE0u)
                                   ? (be32(&s.mem[kPiFifoBase]) & 0x03FFFFE0u) | 0x04000000u
@@ -908,6 +912,7 @@ void Hw::lc_dma(uint32_t mem, uint32_t lc, size_t blocks, bool load, uint8_t* ra
         std::memcpy(s.locked.data() + l, ram + m, n);
     } else {
         std::memcpy(ram + m, s.locked.data() + l, n);
+        fepor::memory_written((uint32_t)m, (uint32_t)n);
     }
 }
 

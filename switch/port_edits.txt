@@ -5,13 +5,15 @@
 #   ~ line column length  replace that span of the line with the rest of this line
 #   - line count          remove lines
 #   + line count          insert the following "|" lines after this line
-@ unit_0000.cpp fee72838ba63af0dd05476e37a4fa4e3a4019833ee6717e09ec1a20f35a6d3ae 7f208bc3e3c38d86e2a265c0095bb907244f3a486ce8efe29467e639bec8d31e
+@ unit_0000.cpp fee72838ba63af0dd05476e37a4fa4e3a4019833ee6717e09ec1a20f35a6d3ae e764a1ef521883023a605ed675f2286e0992df56530e762ded47eed344f0c7be
 ~ 689 11 11 0xffffff9au
 ~ 690 11 6 0x358u
 ~ 704 18 5 0x59u
 ~ 13432 5 10 f_8000c0c0_exact
 + 2 1
 |#include "fepor/port_hooks.h"
++ 426 1
+|    ::fepor::memory_written(c.r[3], c.r[4]);
 + 3153 7
 |    {
 |    const Unpacking u = unpack_part(m, {r[4], r[5], r[3], r[31]}, (r[0] + r[9]));
@@ -25,9 +27,16 @@
 |#include "fepor/port_hooks.h"
 + 6181 1
 |    ::fepor::enemy_ranges_changed(c);
-@ unit_0004.cpp bf5406aa19c0e5c4b1c8d881ff6d24dc86fd56817d2412b3e05abbd61550cd92 38d977f139bfa5aeed94d5bd393ab4e2d75a3e1f36b364a215fe4d459dd9c1a5
+@ unit_0004.cpp bf5406aa19c0e5c4b1c8d881ff6d24dc86fd56817d2412b3e05abbd61550cd92 eb9167215716f2edc9dd694adc4b62a1de446c1faaa07438c2672056c948f0f5
+~ 1630 11 30 ::fepor::fog_difficulty(ld8(m, (r[4] + 0xa6u)
+~ 1643 11 30 ::fepor::fog_difficulty(ld8(m, (r[4] + 0xa6u)
+~ 1656 11 30 ::fepor::fog_difficulty(ld8(m, (r[4] + 0xa6u)
+~ 14275 11 30 ::fepor::fog_difficulty(ld8(m, (r[4] + 0xa6u)
+~ 22092 36 0  | ::fepor::enemy_range_mark(m, r[31])
 + 2 1
 |#include "fepor/port_hooks.h"
++ 2551 1
+|    r[4] = ::fepor::maniac_unit_file(m, r[4]);
 + 7917 1
 |    if (ld8(m, (r[1] + 0x13u)) != 0) {  // the grid is off: do not send its thousands of invisible lines
 + 7923 1
@@ -40,7 +49,6 @@
 |    in();
 + 16799 1
 |    L_8004a190:;
-~ 22092 36 0  | ::fepor::enemy_range_mark(m, r[31])
 @ unit_0005.cpp 0b874d1e77620a492c7d23d397acc5508484acb2a14cb11e6c126ff1f24ae684 9871c42c46975924caab913e08e91e02598c2f32b728964941cea38c55aa07e0
 ~ 21254 5 10 f_80063614_exact
 @ unit_0006.cpp e3c4a9c8a895cf4e9b847d5602f43244d4860c2dbe435a756ff29e872c9e170f 8b8ad44c09d8380262cae9d74e2d6135f812ced760fd7f214e9f85d81237476d
@@ -269,13 +277,94 @@
 ~ 2646 8 11  = fill(ldfs(m, (r[2] + 0xffffa564u)))
 ~ 2647 15 1 2
 ~ 2648 15 1 2
-@ unit_0029.cpp b126bd9ac8b4197468bb1f140c12b06099b279a69209638a7b252ea8eccc627d a277ef4c45a977a5c44cdf68c145b89372b6dfc9e606d90b7afe6f798cb5e0b1
-~ 5049 11 11 0xffffff9au
-@ unit_0030.cpp a4b3826a586f057026da4fd3b43aafe0f70c6a06c4adc7fdd7c8d932cbb00e72 33c1f8a3403a650b8fe4450d2c07c36029a96f67affe8a73db8376c40f2cc0e5
+@ unit_0028.cpp 36fe7954ab1f71ebb42e861d4bab53ae116255c4492dc819d4d89460e637c237 e8c645dbd9a61615fc584a7d819ca19aa74b741a9af9f76690641b318ea3f584
+~ 13597 24 1 ::fepor::last_difficulty()
+~ 13601 11 4 (uint32_t)::fepor::last_difficulty()
+~ 15337 24 1 ::fepor::last_difficulty()
+~ 15341 11 4 (uint32_t)::fepor::last_difficulty()
+~ 38075 11 30 ::fepor::cleared_difficulty(ld8(m, (r[5] + 0xa6u)
 + 2 1
-|extern "C" void fepor_osreport(fepor::Context*);
+|#include "fepor/port_hooks.h"
++ 13234 1
+|    r[3] = 1u;  // back from a room: to the Extras
++ 13639 5
+|    if (r[0] == 3u) {  // Maniac
+|    r[25] = (uint32_t)(int32_t)(int16_t)ld16(m, (r[31] + 0x34au));
+|    r[24] = (uint32_t)(int32_t)(int16_t)ld16(m, (r[31] + 0x34cu));
+|    goto L_801d4a0c;
+|    }
++ 13698 4
+|    if (r[0] == 3u) {  // Maniac
+|    r[24] = 0x2u;
+|    goto L_801d4abc;
+|    }
++ 14552 1
+|    r[3] = 1u;  // the Extras are open from the start
++ 15217 1
+|    r[3] = 1u;  // always ask how units level up
++ 15379 5
+|    if (r[0] == 3u) {  // Maniac
+|    r[25] = (uint32_t)(int32_t)(int16_t)ld16(m, (r[31] + 0x34au));
+|    r[24] = (uint32_t)(int32_t)(int16_t)ld16(m, (r[31] + 0x34cu));
+|    goto L_801d5b6c;
+|    }
++ 15500 1
+|    r[3] = 1u;  // back to that question
++ 15684 4
+|    if (r[0] == 3u) {  // Maniac
+|    r[24] = 0x2u;
+|    goto L_801d5e64;
+|    }
++ 18249 1
+|    r[3] = 1u;  // the rooms are open from the start
++ 18294 3
+|    if (!(ld16(m, 0x80331fc8u) & 0x1u)) {  // the link to a GBA still needs a finished game
+|    goto L_801d7864;
+|    }
++ 26695 1
+|    out(); ::fepor::difficulty_layout(c); in();
++ 27851 1
+|    out(); ::fepor::difficulty_draw(c); in();
++ 28109 1
+|    if (r[0] == 3u) r[0] = 2u;  // Maniac: see difficulty_text
++ 28163 1
+|    r[3] = ::fepor::difficulty_text(m, r[27], r[3]);
++ 38273 1
+|    r[3] = 0x1u;  // the gallery shows everyone, met or not
+@ unit_0029.cpp b126bd9ac8b4197468bb1f140c12b06099b279a69209638a7b252ea8eccc627d 9d64b3ba6a85f9a11b135cee6c5b9f5c2962d605ea8adf4ef09e27927eb386c3
+~ 5049 11 11 0xffffff9au
+~ 16108 11 31 ::fepor::difficulty_value(m, 24, r[3] + 0x18u
+~ 16176 11 31 ::fepor::difficulty_value(m, 20, r[3] + 0x14u
+~ 16244 11 31 ::fepor::difficulty_value(m, 16, r[3] + 0x10u
+~ 16312 11 30 ::fepor::difficulty_value(m, 12, r[3] + 0xcu
+~ 16448 11 30 ::fepor::difficulty_value(m, 4, r[3] + 0x4u
+~ 16515 11 30 ::fepor::difficulty_value(m, 0, r[3] + r[0]
++ 19720 1
+|    r[0] = r[0] | 0x30u;  // as if both GBA games had been connected
++ 19730 1
+|    r[0] = r[0] | 0x30u;  // as if both GBA games had been connected
++ 26744 1
+|    r[5] = r[5] | 0x30u;  // as if both GBA games had been connected
++ 26769 1
+|    r[0] = r[0] | 0x30u;  // as if both GBA games had been connected
++ 26788 1
+|    r[0] = r[0] | 0x30u;  // as if both GBA games had been connected
+@ unit_0030.cpp a4b3826a586f057026da4fd3b43aafe0f70c6a06c4adc7fdd7c8d932cbb00e72 b3c19dd895a4d35a8f0a3659560c4ba267b4de4a2bf742e4e0a79e34fc818f91
 ~ 13453 5 10 f_80201ff0_exact
 ~ 13479 5 10 f_80202024_exact
++ 2 2
+|#include "fepor/port_hooks.h"
+|extern "C" void fepor_osreport(fepor::Context*);
++ 19031 1
+|    ::fepor::memory_written(c.r[3], c.r[4]);
++ 19066 1
+|    ::fepor::memory_written(c.r[3], c.r[4]);
++ 19101 1
+|    ::fepor::memory_written(c.r[3], c.r[4]);
++ 19135 1
+|    ::fepor::memory_written(c.r[3], c.r[4]);
++ 19169 1
+|    ::fepor::memory_written(c.r[3], c.r[4]);
 + 20707 1
 |    fepor_osreport(&c);  // copy the game's OSReport into the log
 @ unit_0031.cpp fef6461447d3dddea3987ead4683224e7841f636c2a905c2dbfd11c9e3d59290 e9d114f7b194551d2f5188e48b918520f282f9d864dbaf7bccaa358207dce9a6
@@ -286,10 +375,14 @@
 @ unit_0032.cpp f2e137298369f304cea4e6c2a0a930978490cf9ed0ce3ba3b860a2dc58cb983b eba9f4bf5a051c111c4e82b5fbeaaf745ff89fe19baac3dd9c12acc461daf47a
 ~ 19440 5 10 f_8021f750_exact
 ~ 20112 5 10 f_8021fe4c_exact
-@ unit_0033.cpp f69fe97ab6ae4433d8889bf8f26a1c6d5fc89564825580300d9b0bd6f22f8d8c 21ee9a87284ae48c9a1034258b7d54efb2292d6b65e014953647e6fcfdd33ed5
+@ unit_0033.cpp f69fe97ab6ae4433d8889bf8f26a1c6d5fc89564825580300d9b0bd6f22f8d8c a42374890c958ade8e20721baf92ec87696da7002923fa56ad205499a61e3a18
 ~ 996 5 10 f_80224304_exact
 ~ 2010 5 10 f_80224d7c_exact
 ~ 2043 5 10 f_80224dcc_exact
++ 2 1
+|#include "fepor/port_hooks.h"
++ 8891 1
+|    ::fepor::memory_written(c.r[3], c.r[4]);
 @ unit_0034.cpp 50658f8209e0f2c3be01eaaa06269522f81ed9d5f833ed17be2b6ca530bf41ef f7bdc85389e01cc946ad76c0d3d1778f786a66552ad56f27d320e90732cfa8ba
 ~ 20635 5 10 f_802387e8_exact
 + 27874 1

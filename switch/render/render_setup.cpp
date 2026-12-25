@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Device, memory, images, descriptors and swapchain.
+#include <algorithm>
 #include <cstdio>
 
 #include "renderer.h"
@@ -136,7 +137,13 @@ bool Renderer::create_memory() {
     resIndex_ = display_target();
     update_efb_dims();
     const uint32_t efbMem = efb_pool_size(), copyMem = copy_pool_size();
-    if (!imgPool_.create(device_, kImgMemSize)) {
+    uint32_t images = kImgMemSize;
+    if (texture_pack().files()) {  // larger pictures need more room, if there is any
+        const size_t free = free_memory(), keep = size_t(kImgMemSize) + (640u << 20);
+        if (free > keep) images += uint32_t(std::min<size_t>((free - keep) / 2, 1024u << 20));
+    }
+    replacedLimit_ = images - (kImgMemSize / 8) * 5;
+    if (!imgPool_.create(device_, images)) {
         log_printf("render: texture image pool failed\n");
         return false;
     }
@@ -145,7 +152,7 @@ bool Renderer::create_memory() {
         return false;
     }
     log_printf("render: memory blocks ok (%.0f MB data, %.0f MB images, %.0f MB EFB, %.0f MB copies)\n",
-               megabytes(uint64_t(kFrames) * kDataSize), megabytes(kImgMemSize), megabytes(efbMem), megabytes(copyMem));
+               megabytes(uint64_t(kFrames) * kDataSize), megabytes(images), megabytes(efbMem), megabytes(copyMem));
     return true;
 }
 
@@ -192,6 +199,7 @@ void Renderer::destroy() {
         s.cb = nullptr;
         destroy_block(s.cmdMem);
         destroy_block(s.dataMem);
+        for (DkMemBlock& block : s.largeUploads) destroy_block(block);
     }
     destroy_block(timerMem_);
     efbPool_.destroy();

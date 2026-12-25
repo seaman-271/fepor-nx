@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Disc image reader (ISO/GCM by disc offset; disc.rs IsoDisc) and the boot
+// Disc image reader (ISO/GCM by disc offset; disc.rs IsoDisc, .rvz in rvz.cpp) and the boot
 // environment (boot.rs, dol.rs): DOL sections, low-memory globals, FST/BI2 at
 // the top of MEM1.
 #include <fcntl.h>
@@ -14,8 +14,11 @@
 
 #include "fepor/port_hooks.h"
 #include "fepor/rt.h"
+#include "fepor/rvz.h"
 
 bool fepor::wide_screen = true;
+
+bool fepor::undub_available = false;
 
 namespace fepor::rt {
 namespace {
@@ -51,6 +54,7 @@ Disc::Disc() = default;
 
 Disc::~Disc() {
     if (fd_ >= 0) ::close(fd_);
+    if (japan_fd_ >= 0) ::close(japan_fd_);
 }
 
 bool Disc::open(const std::string& iso_path, std::string* err) {
@@ -63,6 +67,17 @@ bool Disc::open(const std::string& iso_path, std::string* err) {
     struct stat st{};
     if (fstat(fd_, &st) != 0) return fail(err, "cannot stat disc image " + iso_path);
     size_ = (uint64_t)st.st_size;
+    rvz_.reset();
+    uint8_t magic[4] = {};
+    if (read_file(fd_, 0, magic, sizeof magic) && Rvz::is_rvz(magic)) {
+        rvz_ = std::make_unique<Rvz>();
+        const auto file = [this, end = size_](uint64_t offset, uint8_t* buf, size_t len) {
+            return offset <= end && len <= end - offset && read_file(fd_, offset, buf, len);
+        };
+        if (!rvz_->open(file, err)) return false;
+        size_ = rvz_->size();
+    }
+    disc_size_ = size_;
     boot_.assign(kBootBinSize, 0);
     if (!read_at(0, boot_.data(), boot_.size())) return fail(err, "disc image too small");
     if (be32(boot_.data() + 0x1C) != kGcmMagic) return fail(err, "GCM magic not found: not a GameCube disc image");
@@ -77,27 +92,96 @@ bool Disc::open(const std::string& iso_path, std::string* err) {
     return true;
 }
 
-bool Disc::read_at(uint64_t offset, uint8_t* buf, size_t len) const {
-    if (fd_ < 0) return false;
-    if (offset + len > size_) return false;
+bool Disc::read_file(int fd, uint64_t offset, uint8_t* buf, size_t len) {
     size_t got = 0;
 #ifdef __SWITCH__
-    // newlib has no pread: seek and read under a lock (guest threads share the disc fd).
+    // newlib has no pread: seek and read under a lock (threads share the file).
     static std::mutex mu;
     std::lock_guard<std::mutex> lk(mu);
     while (got < len) {
-        if (::lseek(fd_, (off_t)(offset + got), SEEK_SET) < 0) return false;
-        const ssize_t n = ::read(fd_, buf + got, len - got);
+        if (::lseek(fd, (off_t)(offset + got), SEEK_SET) < 0) return false;
+        const ssize_t n = ::read(fd, buf + got, len - got);
         if (n <= 0) return false;
         got += (size_t)n;
     }
 #else
     while (got < len) {
-        const ssize_t n = ::pread(fd_, buf + got, len - got, (off_t)(offset + got));
+        const ssize_t n = ::pread(fd, buf + got, len - got, (off_t)(offset + got));
         if (n <= 0) return false;
         got += (size_t)n;
     }
 #endif
+    return true;
+}
+
+bool Disc::read_disc(uint64_t offset, uint8_t* buf, size_t len) const {
+    if (offset + len > disc_size_) {  // the pieces after the end; nothing lies between them
+        const size_t on_disc = offset < disc_size_ ? size_t(disc_size_ - offset) : 0;
+        std::memset(buf + on_disc, 0, len - on_disc);
+        len = on_disc;
+    }
+    if (len == 0) return true;
+    return rvz_ ? rvz_->read_at(offset, buf, len) : read_file(fd_, offset, buf, len);
+}
+
+bool Disc::lay_japan(uint64_t offset, uint8_t* buf, size_t len) const {
+    const uint64_t end = offset + len;
+    auto first = std::upper_bound(japan_.begin(), japan_.end(), offset,
+                                  [](uint64_t at, const Piece& p) { return at < (uint64_t)p.at + p.len; });
+    auto last = first;
+    while (last != japan_.end() && last->at < end) ++last;
+    if (first == last) return true;
+    // Neighbours on the disc are neighbours in the file: one read for all of them.
+    const uint32_t from = first->from;
+    std::vector<uint8_t> data(std::prev(last)->from + std::prev(last)->len - from);
+    if (!read_file(japan_fd_, from, data.data(), data.size())) return false;
+    for (; first != last; ++first) {
+        const uint64_t a = std::max<uint64_t>(offset, first->at), b = std::min<uint64_t>(end, (uint64_t)first->at + first->len);
+        std::memcpy(buf + (a - offset), data.data() + (first->from - from) + (a - first->at), size_t(b - a));
+    }
+    return true;
+}
+
+bool Disc::add_japan(const std::string& path, std::string* err) {
+    constexpr size_t kHead = 24, kEntry = 12;
+    constexpr uint32_t kManiac = 1, kVoices = 2;
+    struct stat st{};
+    japan_fd_ = ::open(path.c_str(), O_RDONLY);
+    uint8_t head[kHead];
+    if (japan_fd_ < 0 || fstat(japan_fd_, &st) != 0 || (uint64_t)st.st_size < kHead ||
+        !read_file(japan_fd_, 0, head, sizeof head) || std::memcmp(head, "FEPORJP1", 8) != 0)
+        return fail(err, "not made by this version's installer");
+    const uint32_t flags = be32(head + 8), count = be32(head + 12);
+    if (be32(head + 20) != (uint64_t)st.st_size || count > (st.st_size - kHead) / kEntry)
+        return fail(err, "it is cut off; copy it again");
+    std::vector<uint8_t> fst, table(count * kEntry);
+    if (!sys_file("fst.bin", fst, err) || !read_file(japan_fd_, kHead, table.data(), table.size()))
+        return fail(err, "cannot read it");
+    uint32_t hash = 0x811c9dc5u;  // FNV-1a
+    for (const uint8_t b : fst) hash = (hash ^ b) * 0x01000193u;
+    if (hash != be32(head + 16)) return fail(err, "it was made with another USA disc");
+    std::vector<Piece> pieces(count);
+    uint64_t end = 0, from = kHead + table.size();
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t* const e = table.data() + i * kEntry;
+        const Piece p = pieces[i] = {be32(e), be32(e + 4), be32(e + 8)};
+        if (p.at < end || p.from != from || p.len > (uint64_t)st.st_size - from) return fail(err, "it is damaged");
+        end = (uint64_t)p.at + p.len;
+        from += p.len;
+    }
+    japan_ = std::move(pieces);
+    size_ = std::max<uint64_t>(size_, (end + 0xFFFF) & ~0xFFFFull);  // the game reads whole sectors, di.cpp whole blocks
+    maniac_available = (flags & kManiac) != 0;
+    undub_available = (flags & kVoices) != 0;
+    log_printf("boot: japan.dat: %s%s%s\n", flags & kManiac ? "Maniac" : "", flags == (kManiac | kVoices) ? " and " : "",
+               flags & kVoices ? "Japanese voices" : "");
+    return true;
+}
+
+bool Disc::read_at(uint64_t offset, uint8_t* buf, size_t len) const {
+    if (fd_ < 0) return false;
+    if (offset + len > size_) return false;
+    if (!read_disc(offset, buf, len) || !lay_japan(offset, buf, len)) return false;
     if (sword_fix_ && offset < sword_fix_ + 3 && offset + len > sword_fix_) {
         static constexpr uint8_t kReturn[3] = {0x19, 0x00, 0x39};  // push 0, return
         for (uint64_t i = 0; i < 3; i++)
@@ -340,6 +424,7 @@ bool boot_machine(Machine& m, Disc& disc, uint32_t* entry, std::string* err) {
 bool reboot_machine(Machine& m, Disc& disc, uint32_t* entry, std::string* err) {
     m.hw.reset();
     std::fill(m.ram.begin(), m.ram.end(), 0);
+    fepor::memory_written(0, kRamSize);
     std::fill(std::begin(m.cpu_sprs), std::end(m.cpu_sprs), 0);
     m.dec_armed = false;
     return boot_machine(m, disc, entry, err);

@@ -7,6 +7,7 @@
 
 #include <array>
 #include <atomic>
+#include <csetjmp>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -165,24 +166,33 @@ struct GxRenderState {
     bool perspective = true;
     GxTextureDesc textures[8];
 };
-// std140 payload for map.vert. Padded rows match GLSL vec4 arrays.
+// std140 payload for map.vert. Padded rows match GLSL vec4 arrays. A sixth coordinate
+// set has its matrix in lp[4..6] and its info in lp[7].
 struct MapUniform {
     float pm[3][4], nm[3][4], proj[4][4], depth[4], mat[4], amb[4], flags[4], second[4];
     float lp[8][4], lc[8][4], tex[5][3][4], info[5][4];
 };
 static_assert(sizeof(MapUniform) == 51 * 16);
-struct MapPacket {
-    // Unmerged strips can exceed 80 vertices. Merged batches still
-    // stop at 64 because the repeated-vertex mask has 64 bits.
-    static constexpr size_t limit = 96;
+// What map.vert needs besides the vertices. Neighbouring draws of a model share one.
+struct MapSetup {
     MapUniform u{};
+    uint64_t id = 0;  // equal ids mean equal contents; never used again
+};
+// Packed vertices of one draw. They do not change while anybody else holds a reference.
+struct MapMesh {
+    // The strips of battle characters have up to 302 vertices. Merged batches still
+    // stop at 64 because the repeated-vertex mask has 64 bits.
+    static constexpr size_t limit = 320;
+    uint64_t id = 0;  // equal ids mean equal contents; 0: packed for this draw only
     uint32_t count = 0;
-    uint8_t bytes[limit][24];
+    std::unique_ptr<uint8_t[][24]> bytes;
+    explicit MapMesh(size_t room) : bytes(new uint8_t[room][24]) {}
 };
 inline std::atomic<bool> gpuMapEnabled{false};
 
 struct GxDrawCall {
-    std::shared_ptr<const MapPacket> map;
+    std::shared_ptr<const MapMesh> map;
+    std::shared_ptr<const MapSetup> setup;  // with map only
     GxPrim prim = GxPrim::Triangles;
     std::vector<GxVertex> vertices;
     GxRenderState state;
@@ -256,6 +266,8 @@ public:
 };
 
 // ---- boot.cpp: the player's disc image (GC ISO/GCM, read by disc offset)
+class Rvz;
+/// The game disc: a plain image (.iso) or an .rvz.
 class Disc {
 public:
     Disc();
@@ -270,11 +282,23 @@ public:
     bool sys_file(const char* name, std::vector<uint8_t>& out, std::string* err) const;
     bool read_at(uint64_t offset, uint8_t* buf, size_t len) const;
     void find_sword_event(const std::vector<uint8_t>& fst);
+    /// Lay the installer's japan.dat (see tools/japan.py) over the disc. Call after open().
+    bool add_japan(const std::string& path, std::string* err);
     uint64_t size() const { return size_; }
 
 private:
     uint64_t sword_fix_ = 0;  // disc offset of the event, 0: not found
+    static bool read_file(int fd, uint64_t offset, uint8_t* buf, size_t len);
+    bool read_disc(uint64_t offset, uint8_t* buf, size_t len) const;
+    bool lay_japan(uint64_t offset, uint8_t* buf, size_t len) const;
     int fd_ = -1;
+    struct Piece {
+        uint32_t at, len, from;  // disc offset, bytes, offset in japan.dat
+    };
+    std::vector<Piece> japan_;  // by disc offset
+    int japan_fd_ = -1;
+    uint64_t disc_size_ = 0;  // without the pieces after its end
+    std::unique_ptr<Rvz> rvz_;  // null: a plain image
     uint64_t size_ = 0;
     std::string game_id_;
     std::vector<uint8_t> boot_, bi2_;
@@ -537,6 +561,7 @@ bool sched_export(std::vector<SavedThread>& out);
 void sched_set_entry(uint32_t entry);  // of the current thread
 void sched_serve_boot();
 bool sched_unwinding();
+std::jmp_buf* sched_set_catcher(std::jmp_buf* to);  // of the running thread; gives the one before
 void sched_set_unwinding();
 uint64_t sched_switches();
 
@@ -549,7 +574,7 @@ fepor::HostFn abi_find_function(uint32_t target);
 
 // ---- interrupts (intr.cpp) and HLE (hle.cpp)
 void intr_poll(fepor::Context* c);
-// Run a generated function; true when the host stack was unwound (fepor::Unwind).
+// Run a generated function; true when the host stack was unwound (fepor::unwind).
 bool hle_run(fepor::HostFn f, fepor::Context* c);
 // Soft reset. guest_run() runs the game from its entry point and starts it
 // again whenever the game calls OSResetSystem; reboot reloads RAM and returns the

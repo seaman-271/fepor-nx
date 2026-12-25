@@ -26,12 +26,23 @@
 
   <section aria-labelledby="h-disc">
     <h2 id="h-disc">Choose your disc image</h2>
-    <p>You need the <strong>USA version</strong> (<code>GFEE01</code>) as a plain <code>.iso</code>. For <code>.rvz</code>, <code>.ciso</code> or <code>.gcz</code>, right-click the game in Dolphin, pick Convert File and choose ISO.</p>
+    <p>You need the <strong>USA version</strong> (<code>GFEE01</code>) as an <code>.iso</code> or <code>.rvz</code>. For <code>.ciso</code> or <code>.gcz</code>, right-click the game in Dolphin, pick Convert File and choose RVZ or ISO.</p>
     <label class="drop" id="drop">
-      <input type="file" id="iso" accept=".iso,.gcm">
-      <span class="button">Choose .iso</span>
+      <input type="file" id="iso" accept=".iso,.gcm,.rvz">
+      <span class="button">Choose disc image</span>
       <span id="discState" role="status">or drop it here</span>
     </label>
+    <h3>Optional: Maniac and Japanese voices</h3>
+    <p>Both need a <strong>Japanese</strong> disc image (<code>GFEJ01</code>) as well. The text stays English. Without it the port has no Maniac mode.</p>
+    <label class="drop" id="dropJapan">
+      <input type="file" id="japan" accept=".iso,.gcm,.rvz">
+      <span class="button">Choose Japanese disc image</span>
+      <span id="japanState" role="status">or drop it here</span>
+    </label>
+    <div class="options">
+      <label><input type="checkbox" id="maniac" checked disabled> Maniac mode, a fourth difficulty with the Japanese version's enemies</label>
+      <label><input type="checkbox" id="voices" checked disabled> Undub: Japanese voices in the movies</label>
+    </div>
   </section>
 
   <section aria-labelledby="h-build">
@@ -67,12 +78,14 @@
       <button id="saveCard" disabled hidden>Write to SD card</button>
       <button id="saveZip" disabled>Download .zip</button>
       <button id="saveNro" class="quiet" disabled>Only fepor-nx.nro</button>
+      <button id="saveJapan" class="quiet" disabled hidden>Only japan.dat</button>
     </div>
     <p id="saveState" role="status"></p>
     <ul>
       <li id="cardHelp" hidden><strong>Write to SD card:</strong> pick the card itself (its top folder). The files go to <code>switch/fepor-nx</code>.</li>
       <li><strong>Download .zip:</strong> unpack it to the top of the card. You need about 1.5 GB of free space for the zip.</li>
       <li><strong>Only fepor-nx.nro:</strong> to update a port that is already installed. Replace the file in <code>switch/fepor-nx</code>.</li>
+      <li id="japanHelp" hidden><strong>Only japan.dat:</strong> Maniac and the voices for a port that is already installed (1.3.0 or newer). Put it in <code>switch/fepor-nx</code>. You don't have to build again.</li>
     </ul>
     <p>Then hold <kbd>R</kbd> while opening a game on the Switch to get the homebrew menu, and start the port. In the game, hold <kbd>Minus</kbd> for the settings.</p>
     <p class="notice">The finished <code>.nro</code> has the game's code in it. Please don't share it.</p>

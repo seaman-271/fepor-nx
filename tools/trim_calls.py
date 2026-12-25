@@ -20,7 +20,8 @@ full copy. A saved register counts as unchanged by a function only if the functi
 stores it in its stack frame first and loads it from there before every return.
 
 Accesses off the stack pointer and the two small-data pointers are also written
-without the check for hardware registers: they always hit main memory.
+without the check for hardware registers: they always hit main memory. GQR0 becomes
+the 0 it always is: the game sets it once, and only restored threads set it again.
 
     trim_calls.py <generated dir> <output dir> [--poison]
 
@@ -734,7 +735,7 @@ def direct(lines, fixed):
             block = s != '}'
             l = l.replace('st32(m, ea, ', 'wr32(ea, ').replace('ld32(m, ea)', 'rd32(ea)')
         else:
-            l = RE_BASE.sub(one, l)
+            l = RE_BASE.sub(one, l).replace('c.spr[912], ', '0u, ')
         out.append(l)
     return out
 

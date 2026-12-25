@@ -7,12 +7,15 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import * as zlib from 'node:zlib';
 import { switchAspect } from '../lib/aspect.js';
 import { patchDol, readDol, UserError } from '../lib/disc.js';
 import { applyEdits, applyOps, parseEdits } from '../lib/edits.js';
+import { checkJapan, makeJapan, pack, unpack } from '../lib/japan.js';
 import { trimCalls } from '../lib/trim.js';
 import { crc32, makeZip } from '../lib/zip.js';
 
+const { zstdCompressSync } = zlib; // since Node 22.15
 const root = new URL('../..', import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), 'fepor-test-'));
 const sha = (kind, data) => createHash(kind).update(data).digest('hex');
@@ -49,11 +52,64 @@ test('disc image: reads the DOL and explains wrong files', async () => {
   const fails = (data, pattern) => assert.rejects(readDol(new Blob([data])), (e) => e instanceof UserError && pattern.test(e.message));
   await fails(iso, /differs from the known USA version/);
   await fails(iso.subarray(0, 0x3000), /cut off/);
-  await fails('RVZ\x01........', /compressed/);
+  await fails('RVZ\x01........', /cut off/);
+  await fails('WIA\x01....', /compressed/);
   await fails(Buffer.from('01c00bb100000000', 'hex'), /compressed/);
   await fails('CISO....', /compressed/);
   await fails('GFEP01....', /another region/);
-  await fails('', /not a plain/);
+  await fails('', /not an .iso or .rvz/);
+});
+
+/** An .rvz of `disc` with 128 KB chunks; the last chunk ends in padding. */
+function madeUpRvz(disc, pack) {
+  const CHUNK = 0x20000;
+  const be = (...words) => Buffer.concat(words.map((w) => { const b = Buffer.alloc(4); b.writeUInt32BE(w); return b; }));
+  const parts = [Buffer.alloc(0x124)];
+  let at = 0x124;
+  const add = (data) => {
+    const start = at;
+    parts.push(data, Buffer.alloc(-data.length & 3));
+    at += data.length + (-data.length & 3);
+    return start;
+  };
+  const chunks = [];
+  for (let i = 0; i < disc.length; i += CHUNK) {
+    const data = disc.subarray(i, i + CHUNK);
+    const last = i + CHUNK >= disc.length;
+    const plain = last ? Buffer.concat([be(data.length - 64), data.subarray(0, -64), be(0x80000040), Buffer.alloc(68, 7)]) : data;
+    const stored = pack(plain);
+    chunks.push(data.some((b) => b) ? be(add(stored) / 4, (stored.length | 0x80000000) >>> 0, last ? plain.length : 0) : be(0, 0, 0));
+  }
+  const runs = pack(be(0, 0x80, 0, disc.length - 0x80, 0, chunks.length));
+  const list = pack(Buffer.concat(chunks));
+  const head = parts[0];
+  head.write('RVZ\x01', 'latin1');
+  be(1, pack === Buffer.from ? 0 : 5, 0, CHUNK).copy(head, 0x48);
+  disc.copy(head, 0x58, 0, 0x80);
+  be(1, 0, add(runs), runs.length, chunks.length, 0, add(list), list.length).copy(head, 0x48 + 0xB4);
+  return Buffer.concat(parts);
+}
+
+test('.rvz: the browser and tools/extract_dol.py read the same program', { skip: !zstdCompressSync }, async () => {
+  const dol = madeUpDol();
+  for (let i = 0x400; i < 0x200000; i += 3) dol[i] = i * i >> 7;
+  const iso = Buffer.concat([Buffer.alloc(0x2440), dol, Buffer.alloc(0x9000)]);
+  iso.write('GFEE01');
+  iso.writeUInt32BE(0x2440, 0x420);
+  for (const pack of [Buffer.from, zstdCompressSync]) {
+    const rvz = madeUpRvz(iso, pack);
+    assert.deepEqual(Buffer.from(await readDol(new Blob([rvz]), sha('sha1', dol))), dol);
+    writeFileSync(join(dir, 'game.rvz'), rvz);
+    execFileSync('python3', ['-c', `
+import sys
+sys.path.insert(0, ${JSON.stringify(join(root, 'tools'))})
+from disc_image import open_disc
+open(sys.argv[2], "wb").write(open_disc(open(sys.argv[1], "rb")).read(0x2440, ${dol.length}))`, join(dir, 'game.rvz'), join(dir, 'rvz.dol')]);
+    assert.deepEqual(readFileSync(join(dir, 'rvz.dol')), dol);
+    rvz[0x4F] = 3;
+    await assert.rejects(readDol(new Blob([rvz])), /unusual compression/);
+    await assert.rejects(readDol(new Blob([rvz.subarray(0, 0x3000)])), UserError);
+  }
 });
 
 test('port edits: same result as tools/port_edits.py', async () => {
@@ -152,4 +208,78 @@ z = zipfile.ZipFile(sys.argv[1])
 assert z.testzip() is None
 print([(n, hashlib.sha256(z.read(n)).hexdigest()) for n in z.namelist()])`, join(dir, 'a.zip')], { encoding: 'utf8' });
   assert.ok(out.includes('switch/a.nro') && out.includes(sha('sha256', big)));
+});
+
+/** A made-up disc with everything that japan.dat is made from. */
+function madeUpDisc(id, seed) {
+  const be = (...list) => { const b = Buffer.alloc(4 * list.length); list.forEach((w, i) => b.writeUInt32BE(w, 4 * i)); return b; };
+  const units = (map, kind, names) => {
+    const texts = Buffer.from(names.map((n) => `bmap${map}_${n}_${kind}\0`).join(''));
+    const data = Buffer.from(`units of ${map} ${kind} ${seed}`.padEnd(64 + 4 * map));
+    let at = 0;
+    const table = names.map((n, i) => { const e = be(4 * i, at); at += `bmap${map}_${n}_${kind}\0`.length; return e; });
+    const body = Buffer.concat([be(data.length, 0, names.length), Buffer.alloc(16), data, ...table, texts]);
+    return Buffer.concat([be(body.length + 4), body]);
+  };
+  const archive = (files) => {
+    const names = files.map(([n]) => Buffer.from(`${n}\0`));
+    let nameAt = 8 + 16 * files.length, at = nameAt + Buffer.concat(names).length;
+    const table = files.map(([, d], i) => { const e = be(0, nameAt, at, d.length); nameAt += names[i].length; at += d.length; return e; });
+    return pack(Buffer.concat([Buffer.from('pack'), Buffer.from([0, files.length, 0, 0]), ...table, ...names, ...files.map(([, d]) => d)]));
+  };
+  const maps = Array.from({ length: 31 }, (_, i) => String(i + 1).padStart(2, '0')).map((map) => [`bmap${map}`, [['dispos.cmp',
+    archive(['h', 'n', 'c', 'm'].map((k) => [`dispos_${k}.bin`, units(map, k, map === '30' ? ['first', 'z03'] : ['first'])]))]]]);
+  const texts = Buffer.from('first\0bmap30_z03_n\0bmap30_z04_h\0bmap30_z03_m\0');
+  const push = (n) => { const b = Buffer.from([0x1D, 0, 0]); b.writeUInt16BE(texts.indexOf(n), 1); return b; };
+  const script = Buffer.concat([Buffer.alloc(0x2C), texts, push('bmap30_z04_h'), push('bmap30_z03_m'), Buffer.from([0x38, 0, 0, 3])]);
+  script.writeUInt32LE(0x2C, 0x24);
+  const movie = (n) => {
+    const frames = [5, 9, 7].map((k) => [Buffer.alloc(16 * k, 3), Buffer.alloc(32 + 16 * (k % 2), seed.charCodeAt(0) + n)]);
+    const sizes = frames.map(([v, s]) => 16 + v.length + s.length);
+    const head = Buffer.alloc(0x60);
+    be(frames.length, sizes[0]).copy(head, 0x14);
+    be(0x60).copy(head, 0x28);
+    return Buffer.concat([head, ...frames.flatMap(([v, s], i) => [be(sizes[i + 1] ?? 0, sizes[i - 1] ?? 0, v.length, s.length), v, s])]);
+  };
+  const root = [['Movie', ['s01', 's02', 's05', 's08'].map((n, i) => [`${n}.thp`, movie(i)])], ['Scripts', [['C30.cmb', script]]], ['zmap', maps]];
+  const entries = [], names = [];
+  const walk = (list) => list.forEach(([name, what]) => {
+    const e = { name, file: Array.isArray(what) ? null : what };
+    entries.push(e);
+    if (!e.file) { walk(what); e.end = entries.length + 1; }
+  });
+  walk(root);
+  let nameAt = 0, at = 0x8000;
+  const table = [be(0x01000000, 0, entries.length + 1)];
+  const parts = [];
+  for (const e of entries) {
+    table.push(e.file ? be(nameAt, at, e.file.length) : be(0x01000000 | nameAt, 0, e.end));
+    names.push(Buffer.from(`${e.name}\0`));
+    nameAt += e.name.length + 1;
+    if (e.file) { parts.push(e.file); at += e.file.length; }
+  }
+  const fst = Buffer.concat([...table, ...names]);
+  const disc = Buffer.alloc(0x8000);
+  disc.write(id);
+  be(0x2440, fst.length).copy(disc, 0x424);
+  fst.copy(disc, 0x2440);
+  return Buffer.concat([disc, ...parts]);
+}
+
+test('japan.dat: same result as tools/japan.py, and only the right discs', async () => {
+  const noise = Buffer.from(Array.from({ length: 9000 }, (_, i) => (i * i >> 5) % 7));
+  assert.deepEqual(Buffer.from(unpack(pack(noise))), noise);
+  const usa = madeUpDisc('GFEE01', 'usa'), japan = madeUpDisc('GFEJ01', 'japan');
+  writeFileSync(join(dir, 'usa.iso'), usa);
+  writeFileSync(join(dir, 'japan.iso'), japan);
+  for (const [flags, words] of [[1, ['maniac']], [2, ['voices']], [3, []]]) {
+    execFileSync('python3', [join(root, 'tools/japan.py'), join(dir, 'usa.iso'), join(dir, 'japan.iso'), join(dir, 'japan.dat'), ...words]);
+    const made = Buffer.from(await (await makeJapan(new Blob([usa]), new Blob([japan]), flags)).arrayBuffer());
+    assert.deepEqual(made, readFileSync(join(dir, 'japan.dat')));
+    assert.equal(made.readUInt32BE(12), (flags & 1 ? 64 : 0) + (flags & 2 ? 12 : 0));
+  }
+  await checkJapan(new Blob([japan]));
+  await assert.rejects(checkJapan(new Blob([usa])), UserError);
+  await assert.rejects(checkJapan(new Blob([])), UserError);
+  await assert.rejects(makeJapan(new Blob([japan]), new Blob([japan]), 3), UserError);
 });

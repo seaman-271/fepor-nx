@@ -8,13 +8,14 @@ namespace fepor_nx {
 
 struct DrawCall {
     DrawCall(const Event& event, const DrawTraits& t)
-        : ev(event), st(*event.state), traits(t), map(event.map.get()), viewport(event.state->viewport) {}
+        : ev(event), st(*event.state), traits(t), map(event.map.get()), setup(event.setup.get()), viewport(event.state->viewport) {}
     DrawCall(const DrawCall&) = delete;
 
     const Event& ev;
     const GxRenderState& st;
     const DrawTraits& traits;
-    const fepor::rt::MapPacket* map;  // vertices the GPU transforms, or null: ev.verts
+    const fepor::rt::MapMesh* map;    // vertices the GPU transforms, or null: ev.verts
+    const fepor::rt::MapSetup* setup;  // with map
 
     size_t input_vertices() const { return map ? map->count : ev.verts.size(); }
     bool flat() const { return !map && !st.perspective; }
@@ -92,6 +93,7 @@ struct SpriteBatch {
     SpriteCell cell;
     SpriteRect rect;
     bool grow = false;   // cover a sixteenth of a pixel more on every side
+    bool lower = false;  // move down by that much
     bool align = false;  // put the edges on whole pixels
 
     // Collected over all quads.

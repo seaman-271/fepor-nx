@@ -133,6 +133,28 @@ def spec_source(template, words):
     return head + "\n// specialisation " + ".".join("%x" % w for w in words) + "\n" + "\n".join(pre) + "\n" + rest
 
 
+def canonical_env(env, zero, at, width):
+    """The same as canonical_env() in render/tev_spec.h: one form for settings that compute the same value."""
+    if (env >> 16) & 3 == 3 or (env >> (at + 3 * width)) & zero != zero:
+        return env
+    c, b = (env >> (at + width)) & zero, (env >> (at + 2 * width)) & zero
+    if b == zero or c == zero:
+        b = c = zero
+        env &= ~(1 << 18)
+    else:
+        b, c = max(b, c), min(b, c)
+    mask = zero << (at + width) | zero << (at + 2 * width)
+    return env & ~mask | c << (at + width) | b << (at + 2 * width)
+
+
+def canonical_key(words):
+    words = list(words)
+    for i in range(2, len(words), 3):
+        words[i] = canonical_env(words[i], 15, 0, 4)
+        words[i + 1] = canonical_env(words[i + 1], 7, 4, 3)
+    return words
+
+
 # Later chapters stack the same few layers in combinations of their own. Rather
 # than wait for each to turn up, build them all: a base, the shade of an EFB copy
 # or not, and up to two more textures or a tint over it.
@@ -169,8 +191,15 @@ def family_keys():
                 for top in [[], *FAMILY_TINTS, *first, *(first[0] + layer for layer in second)]:
                     stages = below + top
                     count = len(stages) // 3
-                    keys += [[test | (count == 1) << 5 | count, 0xE4] + stages for test in FAMILY_TESTS]
+                    keys += [canonical_key([test | (count == 1) << 5 | count, 0xE4] + stages) for test in FAMILY_TESTS]
     return keys
+
+
+def scanned_keys(path):
+    if not os.path.isfile(path):
+        return []
+    return [canonical_key([int(x, 16) for x in line.strip().split(".")])
+            for line in open(path) if line.strip() and not line.startswith("#")]
 
 
 def compile_specs(uam, src_dir, out_dir):
@@ -182,11 +211,14 @@ def compile_specs(uam, src_dir, out_dir):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        words = [int(x, 16) for x in line.split()[0].split(".")]
+        words = canonical_key([int(x, 16) for x in line.split()[0].split(".")])
         if words not in keys:
             keys.append(words)
-    for words in family_keys():
-        if words not in keys:
+    seen = {tuple(words) for words in keys}
+    others = [[test | words[0] & 0xFF] + words[1:] for words in keys for test in FAMILY_TESTS]
+    for words in others + family_keys() + scanned_keys(os.path.join(src_dir, "model_keys.txt")):
+        if tuple(words) not in seen:
+            seen.add(tuple(words))
             keys.append(words)
     template = open(os.path.join(src_dir, "fepor.frag")).read()
     plain = len(keys)

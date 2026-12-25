@@ -437,7 +437,7 @@ void interpret(Context& c, uint32_t pc) {
         pc = back;
         if (target == kLoadContext) {
             // The thread goes on where its context was saved, unless an interrupt handler
-            // made it wait: then the interrupted code goes on (see fepor::Unwind).
+            // made it wait: then the interrupted code goes on (see fepor::unwind).
             if (c.spr[kSprHleStatus] == 1) unwind();
             pc = c.lr & ~3u;
         }

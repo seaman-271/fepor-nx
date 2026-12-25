@@ -1,14 +1,16 @@
 @echo off
 rem SPDX-License-Identifier: GPL-2.0-or-later
-rem Builds the port from your own disc image: drag the .iso onto this file,
-rem or put the .iso in this folder and double-click this file.
+rem Builds the port from your own disc image: drag the .iso or .rvz onto this file,
+rem or put it in this folder and double-click this file. For Maniac and the Japanese
+rem voices, do the same with the USA and the Japanese disc image together.
 rem Uses Windows' own Linux support (WSL) with a separate system named "FEPoR".
 rem To remove that system later:  wsl --unregister FEPoR
 setlocal DisableDelayedExpansion
 title FEPoR-Switch
 set "FEPOR_ISO=%~f1"
+set "FEPOR_ISO2=%~f2"
 set "SHOW_ROOT=%~dp0"
-set "WSLENV=FEPOR_ISO/p:SHOW_ROOT"
+set "WSLENV=FEPOR_ISO/p:FEPOR_ISO2/p:SHOW_ROOT"
 set "WSL_UTF8=1"
 
 wsl --version >nul 2>&1

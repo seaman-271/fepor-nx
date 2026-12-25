@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Runtime replacements for SDK functions (hle.rs): OSSaveContext and
-// OSLoadContext, plus running generated code so fepor::Unwind is caught.
+// OSLoadContext, plus running generated code so fepor::unwind is caught.
 //
 // OSContext layout (SDK offsets): gpr[32] at 0x00, cr 0x80, lr 0x84, ctr 0x88,
 // xer 0x8C, srr0 0x198, srr1 0x19C, state 0x1A2, gqr[8] at 0x1A4.
@@ -13,6 +13,7 @@
 #include <mutex>
 #include <string>
 
+#include "fepor/port_hooks.h"
 #include "fepor/rt.h"
 #include "fepor/state.h"
 #include "interp.h"
@@ -217,9 +218,14 @@ inline void restore(fepor::Context* c, uint32_t ctx) {
 
 }  // namespace
 
-extern "C" int fepor_call_unwindable(fepor::HostFn f, fepor::Context* c);
-
-bool hle_run(fepor::HostFn f, fepor::Context* c) { return fepor_call_unwindable(f, c) == 1; }
+bool hle_run(fepor::HostFn f, fepor::Context* c) {
+    std::jmp_buf here;
+    std::jmp_buf* const outer = sched_set_catcher(&here);
+    const bool unwound = setjmp(here) != 0;
+    if (!unwound) f(*c);
+    sched_set_catcher(outer);
+    return unwound;
+}
 
 void hle_dump_log() {
     std::lock_guard<std::mutex> lk(g_log_mu);
@@ -227,6 +233,12 @@ void hle_dump_log() {
 }
 
 }  // namespace fepor::rt
+
+void fepor::unwind() {
+    std::jmp_buf* const to = fepor::rt::sched_set_catcher(nullptr);
+    if (!to) fepor::rt::abi_die_str("unwinding a guest thread that nothing waits for");
+    std::longjmp(*to, 1);
+}
 
 // ---- the two runtime-implemented SDK functions (C ABI, called from generated code) ----
 
@@ -462,6 +474,10 @@ extern "C" void fepor_hle_THPVideoDecode(fepor::Context* c) {
                        double(elapsed) / 60000000.0);
             elapsed = 0;
         }
+        const uint32_t luma = (uint32_t)(w * h);
+        fepor::memory_written(c->r[4], luma);
+        fepor::memory_written(c->r[5], luma / 4);
+        fepor::memory_written(c->r[6], luma / 4);
     }
     c->r[3] = (uint32_t)rc;
 }

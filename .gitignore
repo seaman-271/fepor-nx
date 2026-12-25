@@ -21,6 +21,7 @@ sd-card/
 *.gcz
 *.dol
 *.thp
+japan.dat
 *.gci
 *.raw
 *.log

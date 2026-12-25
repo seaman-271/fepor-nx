@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include "fepor/port_hooks.h"
 #include "fepor/rt.h"
 #include "fepor/state_io.h"
 
@@ -132,6 +133,7 @@ struct Di::Impl {
                 for (int i = 0; i < 2000 && !machine().hw.gx_decoded(rd_ticket); i++)
                     std::this_thread::sleep_for(std::chrono::microseconds(250));
             std::memcpy(rd_dst + at, from, n);
+            fepor::memory_written((uint32_t)(rd_dst + at - machine().ram_ptr()), (uint32_t)n);
             at += n;
         }
         return true;

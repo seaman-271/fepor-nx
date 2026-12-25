@@ -172,11 +172,11 @@ void Renderer::add_marks(const DrawCall& d, const MeshInfo* mesh) {
     if (d.map) {
         MeshInfo small;
         if (!mesh) {
-            uint16_t indices[fepor::rt::MapPacket::limit];
-            small.build(d.map->bytes[0], d.map->count, indices);
+            uint16_t indices[fepor::rt::MapMesh::limit];
+            small.build(d.map->bytes[0], d.map->count, indices, d.setup->u.nm[0][3] == 0.f);
             mesh = &small;
         }
-        if (!mesh->bounds(d.map->u, d.st.viewport, box)) box = kEverything;
+        if (!mesh->bounds(d.setup->u, d.st.viewport, box)) box = kEverything;
     } else if (!d.st.perspective || !guest_box(d.ev.verts.data(), d.st, int(d.ev.verts.size()), box)) {
         box = kEverything;  // flat ones may have been moved
     }

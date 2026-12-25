@@ -31,10 +31,14 @@ later chapters may still have bugs I haven't seen.
 - Six save states with preview pictures, separate from the normal saves
 - Saves are `.gci` files, so you can move them to and from Dolphin. There are six memory cards to switch
   between.
+- With a Japanese disc image you can add Maniac, the Japanese version's hardest difficulty, and Japanese
+  voices for the movies. See [Maniac and undub](#maniac-and-undub)
+- Every new game asks for random or fixed level-ups, not only after you've finished it once
+- Sound room, movies and the whole gallery are open from the start, without a GBA and link cable
 - Buttons can be remapped, and the C-stick inverted
 - L + R + Plus resets to the title without closing the game
 - The logos at startup can be skipped
-- Textures can be dumped and replaced
+- Custom textures: `.dds` files of any size, see [Custom textures](#custom-textures)
 - FPS and resolution show up in Status Monitor Overlay if you have SaltyNX
 - Ike no longer ends up with an inventory full of Iron Swords, a bug in the USA version
 
@@ -42,8 +46,9 @@ If something breaks, open an issue and attach `switch/fepor-nx/logs/game.log`.
 
 ## Widescreen
 
-Maps and battles are 16:9 and show more on the left and right. The HUD isn't stretched. These parts
-move out toward the sides of the screen instead:
+Maps and battles are 16:9 and show more on the left and right. The HUD isn't stretched, except for the
+large text box when a conversation happens over a 3D scene. These parts move out toward the sides of the
+screen instead:
 
 - HP bars and name plates in battle, and in fights on the map
 - the command menu, item and trade lists, unit window, combat forecast and place names on the map
@@ -74,12 +79,12 @@ System tab.
 
 ## Setup
 
-You need a Switch that can run homebrew and a USA disc image as a plain `.iso`. There are two ways to
+You need a Switch that can run homebrew and a USA disc image as an `.iso` or `.rvz`. There are two ways to
 build the port. Both give you the same port.
 
 ### In your browser
 
-Open the [web installer](https://seaman-271.github.io/fepor-nx/) on a computer, choose your `.iso` and
+Open the [web installer](https://seaman-271.github.io/fepor-nx/) on a computer, choose your disc image and
 press Build. It can write to your SD card directly (Chrome or Edge) or give you a `.zip`. There's
 nothing to install, and your disc image isn't uploaded: the compiler runs inside the page.
 [web/README.md](web/README.md) says how.
@@ -92,12 +97,48 @@ minutes.
 1. Click **Code > Download ZIP** on this page and unpack it. You need the whole folder, not just the
    build script.
 2. Build it.
-   - Windows 10/11: drag your `.iso` onto `build.bat`. I haven't been able to try this on a real
+   - Windows 10/11: drag your `.iso` or `.rvz` onto `build.bat`. I haven't been able to try this on a real
      Windows PC yet, so let me know if it fails.
-   - Linux: install `podman` or Docker, then run `./build.sh /path/to/game.iso`
+   - Linux: install `podman` or Docker, then run `./build.sh /path/to/game.iso` (or `.rvz`)
 3. Copy the `switch` folder from `sd-card` to the root of your SD card.
 
-Either way, hold R while opening a game to get the homebrew menu, then start the port.
+The disc image in `switch/fepor-nx` can have any name, as long as it ends in `.iso` or `.rvz`.
+
+### Maniac and undub
+
+Both are optional and need a Japanese disc image (`GFEJ01`) next to the USA one. Build with only the USA
+disc and there is no Maniac mode.
+
+- **Maniac:** a fourth difficulty for new games, with the enemies of the Japanese version. On the USA disc
+  they were replaced with Easy's.
+- **Undub:** Japanese voices in the four movies with speech. Text and everything else stay English.
+
+In the web installer, choose the Japanese disc image too and tick what you want. On your PC, give both images
+to the script, in any order: drag them onto `build.bat` together, or run `./build.sh usa.iso japan.iso`. It
+asks which of the two you want.
+
+The result is a file called `japan.dat`, about 21 MB. It belongs in `switch/fepor-nx`, next to the disc image.
+The Japanese disc image itself doesn't go on the SD card. Keep `japan.dat` for as long as you play a Maniac
+save, and please don't share it, because it has data from the game in it.
+
+The System tab of the settings menu shows whether Maniac and the undub are installed.
+
+### Custom textures
+
+Put `.dds` files in `switch/fepor-nx/textures`. Subfolders are read too, so you can copy a Dolphin texture
+pack there as it is. Then set Custom textures to Load in the Game tab.
+
+- The files need the names Dolphin uses, like `tex1_256x256_0382cca965088e68_0.dds`. `$` in place of a hash
+  works as well.
+- They can be any size up to 8192x8192, as BC1, BC2, BC3, BC7 (DXT1 to DXT5) or uncompressed RGBA8. BC7 or
+  BC3 with mipmaps is the best choice. `.png` files don't work.
+- Without Precache textures, a file is read when its texture first shows up, so you may see the original
+  for a moment. With it, all files are read into memory at the start, as many as fit.
+- New files are found the next time you start the port.
+
+### Start it
+
+Hold R while opening a game to get the homebrew menu, then start the port.
 
 To update, build again and replace `switch/fepor-nx/fepor-nx.nro`. Your saves and settings stay.
 
@@ -105,10 +146,13 @@ To update, build again and replace `switch/fepor-nx/fepor-nx.nro`. Your saves an
 
 - **The web installer stops or crashes:** it probably ran out of memory. Close other tabs and choose
   fewer parallel jobs.
-- **WSL is missing or too old (Windows):** follow the steps it prints, then drag the `.iso` again. If
+- **WSL is missing or too old (Windows):** follow the steps it prints, then drag the disc image again. If
   it still fails, turn on virtualization in your BIOS.
-- **"Not a plain image of the USA disc":** other regions don't work. `.rvz`, `.ciso` and `.gcz` have to
-  be converted to `.iso` first. In Dolphin, right-click the game and pick Convert File.
+- **"Not an .iso or .rvz of the USA disc":** the port needs the USA disc. The Japanese one only adds to it. `.ciso`, `.gcz` and `.wia` have
+  to be converted first. In Dolphin, right-click the game and pick Convert File. For `.rvz`, keep
+  Dolphin's default compression (Zstandard).
+- **"Cannot use japan.dat":** it was cut off while copying, or made with another disc. Make it again, or
+  delete it to play without Maniac.
 - **It stops while compiling:** you probably ran out of memory. It needs about 4 GB free.
 - **Using an existing save:** put the `.gci` in `switch/fepor-nx/saves/`.
 - **Removing the build tools:** on Windows, `wsl --unregister FEPoR`. On Linux,
@@ -175,6 +219,12 @@ own script and `PGO_CARD` to a folder with a copy of your save.
 | `switch/fepor.profdata` | the speed profile for the compiler |
 | `tools/` | disc preparation, code generation, shader and profile tools |
 | `web/` | the web installer: the same build in a browser |
+
+## Credits
+
+- [fepor-recomp](https://github.com/haegemonia76/fepor-recomp) by haegemonia76 turns the game's code into C++
+- Ralf made the [Maniac codes](https://www.gc-forever.com/forums/viewtopic.php?t=2203), and very likely the
+  16:9 code too
 
 ## Licence
 

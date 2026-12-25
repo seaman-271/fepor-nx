@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { buildNro, Cancelled } from './lib/build.js';
-import { readDol, UserError } from './lib/disc.js';
+import { isRvz, readDol, UserError } from './lib/disc.js';
+import { checkJapan, makeJapan, MANIAC, VOICES } from './lib/japan.js';
 import { loadKit, loadManifest } from './lib/kit.js';
 import { makeZip } from './lib/zip.js';
 import { DISC_SHA1, VERIFY } from './config.js';
@@ -8,18 +9,24 @@ import { DISC_SHA1, VERIFY } from './config.js';
 const $ = (id) => document.getElementById(id);
 const FOLDER = ['switch', 'fepor-nx'];
 const STAGES = ['kit', 'translate', 'compile', 'optimise', 'link'];
-const state = { file: null, dol: null, manifest: null, kit: null, nro: null, abort: null, busy: false };
+const state = { file: null, name: '', dol: null, manifest: null, kit: null, nro: null, abort: null, busy: false, japan: null };
 
 const megabytes = (n) => `${Math.round(n / 1e6)} MB`;
 const clock = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
 
+const extras = () => (state.japan ? MANIAC * $('maniac').checked | VOICES * $('voices').checked : 0);
+
 function update() {
-  const { file, dol, manifest, nro, abort, busy } = state;
+  const { file, dol, manifest, nro, abort, busy, japan } = state;
   $('iso').disabled = busy;
   $('build').disabled = busy || !dol || !manifest;
   $('cancel').hidden = !abort;
   $('jobs').disabled = busy;
   for (const id of ['saveCard', 'saveZip', 'saveNro']) $(id).disabled = busy || !nro || !file;
+  $('japan').disabled = busy;
+  for (const id of ['maniac', 'voices']) $(id).disabled = busy || !japan;
+  $('saveJapan').hidden = $('japanHelp').hidden = !japan;
+  $('saveJapan').disabled = busy || !file || !extras();
 }
 
 // ---- disc ----
@@ -32,7 +39,7 @@ async function choose(file) {
   update();
   try {
     const dol = await readDol(file, DISC_SHA1);
-    Object.assign(state, { file, dol });
+    Object.assign(state, { file, name: await isRvz(file) ? 'game.rvz' : 'game.iso', dol });
     $('discState').className = 'good';
     $('discState').textContent = `${file.name}: this is the right disc.`;
   } catch (error) {
@@ -41,17 +48,34 @@ async function choose(file) {
   }
   update();
 }
-$('iso').addEventListener('change', (event) => {
-  choose(event.target.files[0]);
-  event.target.value = ''; // so that the same file can be chosen again
-});
-for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
-  $('drop').addEventListener(type, (event) => {
-    event.preventDefault();
-    $('drop').classList.toggle('over', type === 'dragenter' || type === 'dragover');
-    if (type === 'drop') choose(event.dataTransfer.files[0]);
-  });
+async function chooseJapan(file) {
+  if (!file || state.busy) return;
+  state.japan = null;
+  let text = `${file.name}: this is the right disc.`;
+  try {
+    await checkJapan(file);
+    state.japan = file;
+  } catch (error) {
+    text = error instanceof UserError ? error.message : `Could not read ${file.name}: ${error.message}`;
+  }
+  $('japanState').className = state.japan ? 'good' : 'bad';
+  $('japanState').textContent = text;
+  update();
 }
+for (const [input, area, take] of [['iso', 'drop', choose], ['japan', 'dropJapan', chooseJapan]]) {
+  $(input).addEventListener('change', (event) => {
+    take(event.target.files[0]);
+    event.target.value = ''; // so that the same file can be chosen again
+  });
+  for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
+    $(area).addEventListener(type, (event) => {
+      event.preventDefault();
+      $(area).classList.toggle('over', type === 'dragenter' || type === 'dragover');
+      if (type === 'drop') take(event.dataTransfer.files[0]);
+    });
+  }
+}
+for (const id of ['maniac', 'voices']) $(id).addEventListener('change', update);
 
 // ---- build ----
 function show(stage, fraction = 0, text = '') {
@@ -132,6 +156,14 @@ function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 600000); // a large file takes a while to be written
 }
 
+/** japan.dat as a list of one file, or of none if it is not wanted. */
+async function japanFile(say) {
+  if (!extras()) return [];
+  say('Preparing japan.dat ...');
+  const blob = await makeJapan(state.file, state.japan, extras(), (f) => say(`Preparing japan.dat: ${Math.round(f * 100)} %`));
+  return [{ name: 'japan.dat', blob }];
+}
+
 async function saving(work) {
   state.busy = true;
   update();
@@ -155,11 +187,17 @@ async function saving(work) {
 }
 
 $('saveNro').addEventListener('click', () => download(new Blob([state.nro]), 'fepor-nx.nro'));
+$('saveJapan').addEventListener('click', () => saving(async (say) => {
+  const [{ name, blob }] = await japanFile(say);
+  download(blob, name);
+  say('Your browser is saving japan.dat.', 'good');
+}));
 $('saveZip').addEventListener('click', () => saving(async (say) => {
   const folder = FOLDER.join('/');
   const zip = await makeZip([
     { name: `${folder}/fepor-nx.nro`, blob: new Blob([state.nro]) },
-    { name: `${folder}/game.iso`, blob: state.file },
+    ...(await japanFile(say)).map(({ name, blob }) => ({ name: `${folder}/${name}`, blob })),
+    { name: `${folder}/${state.name}`, blob: state.file },
   ], (f) => say(`Preparing the zip: ${Math.round(f * 100)} %`));
   download(zip, 'fepor-nx.zip');
   say('Your browser is saving fepor-nx.zip. Keep this tab open until it is finished.', 'good');
@@ -188,10 +226,12 @@ $('saveCard').addEventListener('click', () => saving(async (say) => {
       throw error;
     }
   };
+  const more = await japanFile(say);
   await write('fepor-nx.nro', new Blob([state.nro]));
+  for (const { name, blob } of more) await write(name, blob);
   // An update does not have to copy the disc image again.
-  const old = await folder.getFileHandle('game.iso').then((h) => h.getFile()).catch(() => null);
-  if (old?.size !== state.file.size) await write('game.iso', state.file);
+  const old = await folder.getFileHandle(state.name).then((h) => h.getFile()).catch(() => null);
+  if (old?.size !== state.file.size) await write(state.name, state.file);
   say(`Done: the files are in ${[card.name, ...path].join('/')}. Eject the card before you take it out.`, 'good');
 }));
 

@@ -12,6 +12,7 @@
 
 #include "ax_internal.h"
 #include "fepor/state_io.h"
+#include "fepor/port_hooks.h"
 #include "fepor/rt.h"
 
 namespace fepor::rt {
@@ -173,6 +174,7 @@ void Dsp::Impl::aram_dma(uint8_t* ram, size_t ram_len) {
         if (n) std::memcpy(aram.data() + ar, ram + mm, n);
     } else {
         if (n) std::memcpy(ram + mm, aram.data() + ar, n);
+        fepor::memory_written((uint32_t)mm, (uint32_t)n);
     }
     raw_write(AR_DMA_CNT, 0, 4);
     control |= CR_ARINT;

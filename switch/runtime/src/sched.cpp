@@ -6,6 +6,7 @@
 // spin and no kernel call on a switch.
 #include <algorithm>
 #include <chrono>
+#include <csetjmp>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -128,6 +129,7 @@ struct Thread {
     ParkToken park;  // valid when parked
     std::function<void(fepor::Context*)> body;
     bool unwinding = false;
+    std::jmp_buf* catcher = nullptr;  // where unwind() goes: the innermost hle_run()
     uint32_t entry = 0;  // guest address the thread began at
     std::unique_ptr<uint8_t[]> stack;
     Fiber fiber{};
@@ -388,6 +390,8 @@ void sched_serve_boot() {
     log_printf("fepor: boot guest thread ended; parking the host thread\n");
     park_forever();
 }
+
+std::jmp_buf* sched_set_catcher(std::jmp_buf* to) { return std::exchange(thr(state(), sched_current()).catcher, to); }
 
 bool sched_unwinding() { return thr(state(), sched_current()).unwinding; }
 

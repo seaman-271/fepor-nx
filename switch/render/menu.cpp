@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "controls.h"
+#include "fepor/port_hooks.h"
 #include "fepor/rt.h"
 #include "menu_font.h"
 #include "save_cards.h"
@@ -256,12 +257,21 @@ constexpr Item kItems[] = {
     {Kind::Combo,
      1,
      "Custom textures",
-     "Load replacements, or dump originals (this session only).",
+     "Load from the textures folder, or dump originals (this session only).",
      "custom",
      3,
      0,
      &MenuState::custom,
      {"Off", "Load", "Dump"}},
+    {Kind::Check,
+     1,
+     "Precache textures",
+     "Reads all custom .dds textures into memory at the start instead of when first seen.",
+     "precache",
+     2,
+     0,
+     &MenuState::precache,
+     {}},
     {Kind::Button, 2, "A: select", "Press A, then the button you want.", nullptr, 0, kPadA, nullptr, {}},
     {Kind::Button, 2, "B: back, cancel", "Press A, then the button you want.", nullptr, 0, kPadB, nullptr, {}},
     {Kind::Button, 2, "X: next unit", "Press A, then the button you want.", nullptr, 0, kPadX, nullptr, {}},
@@ -331,7 +341,7 @@ constexpr int tab_rows(int tab) {
     for (const Item& it : kItems) n += it.tab == tab;
     return n;
 }
-constexpr int kSavesTab = 3, kStatesTab = 4;
+constexpr int kSavesTab = 3, kStatesTab = 4, kSystemTab = 5;
 constexpr int kStateColumns = 3;
 static_assert(tab_rows(kStatesTab) == kStateSlots);
 constexpr int kWindowW = 916;  // of 1280
@@ -393,7 +403,7 @@ void menu_save() {
     }
     std::fputs(
         "[display]\n; text/ui: 0 area, 1 nearest, 2 bilinear\n"
-        "; aspect: 0 16:9, 1 4:3; movie: 0 original, 1 stretched, 2 zoom\n; custom: 1 load\n; anisotropy: 0 off, 1 2x, 2 4x, 3 8x, 4 16x\n; menuhold: 0 press, 1 hold. All others: 1 on, 0 "
+        "; aspect: 0 16:9, 1 4:3; movie: 0 original, 1 stretched, 2 zoom\n; custom: 1 load\n; anisotropy: 0 off, 1 2x, 2 4x, 3 8x, 4 16x\n; menuhold: 0 press, 1 hold\n; all others: 1 on, 0 "
         "off\n",
         f);
     for (const Item& it : kItems) {
@@ -712,6 +722,12 @@ MenuImage menu_render(uint8_t* pixels, bool open, bool big, bool docked) {
             c.text(pad + c.s(280), ty, info.date, col);
             if (i == cards.mounted.load()) c.text(c.w - pad - c.s(12) - c.width("in use"), ty, "in use", kGood);
         }
+    }
+    if (kItems[cur].tab == kSystemTab) {  // what the player's japan.dat brought
+        const bool maniac = fepor::maniac_available, undub = fepor::undub_available;
+        const int ty = rowsEnd - 2 * line + (line - c.font_height()) / 2;
+        c.text(pad, ty, maniac ? "Maniac Mode installed" : "Maniac Mode not installed", maniac ? kGood : kDim);
+        c.text(pad, ty + line, undub ? "Undub installed" : "Undub not installed", undub ? kGood : kDim);
     }
     const bool states = kItems[cur].tab == kStatesTab;
     std::string said;

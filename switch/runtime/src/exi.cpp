@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "fepor/port_hooks.h"
 #include "fepor/rt.h"
 #include "fepor/state_io.h"
 
@@ -189,6 +190,7 @@ struct Exi::Impl {
                     if (mar + bytes.size() > ram_len)
                         die("exi: card DMA read outside RAM (mar 0x%zx len 0x%zx)", mar, bytes.size());
                     std::memcpy(ram + mar, bytes.data(), bytes.size());
+                    fepor::memory_written((uint32_t)mar, (uint32_t)bytes.size());
                 } else {
                     if (mar + len > ram_len)
                         die("exi: card DMA write outside RAM (mar 0x%zx len 0x%zx)", mar, (size_t)len);
@@ -223,6 +225,7 @@ struct Exi::Impl {
                 if (mar + bytes.size() > ram_len)
                     die("exi: IPL DMA read outside RAM (mar 0x%zx len 0x%zx)", mar, bytes.size());
                 std::memcpy(ram + mar, bytes.data(), bytes.size());
+                fepor::memory_written((uint32_t)mar, (uint32_t)bytes.size());
             } else {
                 if (mar + len > ram_len) die("exi: IPL DMA write outside RAM (mar 0x%zx len 0x%zx)", mar, (size_t)len);
                 device_write(c, ram + mar, len);

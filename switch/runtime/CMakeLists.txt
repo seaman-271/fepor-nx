@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # PC (host) build of the portable runtime linked with the generated game units.
-# The generated units come from tools/prepare_game.sh (out/generated, git-ignored).
-# For the Switch build see switch/Makefile.
+# The generated units come from tools/gen_game.sh (out/generated, git-ignored).
+# For the Switch build see the top-level switch/Makefile (later phase).
 cmake_minimum_required(VERSION 3.25)
 project(fepor_runtime_host LANGUAGES CXX)
 
@@ -18,7 +18,10 @@ set(CORE_SOURCES
   src/trace.cpp
   src/machine.cpp
   src/boot.cpp
+  src/rvz.cpp
+  src/zstd.cpp
   src/forecast.cpp
+  src/difficulty.cpp
   src/enemy_range.cpp
   src/state.cpp
   src/state_file.cpp
@@ -35,6 +38,7 @@ set(CORE_SOURCES
   src/render.cpp
   src/tev_glsl.cpp
   ../render/frame_queue.cpp
+  ../render/texture_pack.cpp
   src/di.cpp
   src/exi.cpp
   src/card.cpp
@@ -43,14 +47,13 @@ set(CORE_SOURCES
   src/ax.cpp
   src/ai.cpp
   ../third_party/fepor/fp.cpp
-  ../third_party/fepor/guest_shim.cpp
   ${GEN_DIR}/dispatch.cpp
 )
 
 file(GLOB GEN_UNITS CONFIGURE_DEPENDS "${GEN_DIR}/unit_*.cpp")
 list(LENGTH GEN_UNITS unit_count)
 if(unit_count LESS 1)
-  message(FATAL_ERROR "no generated units in ${GEN_DIR}: run tools/prepare_game.sh first")
+  message(FATAL_ERROR "no generated units in ${GEN_DIR}: run tools/gen_game.sh first")
 endif()
 
 add_executable(fepor-rt-host host/host_main.cpp host/tev_dump_sink.cpp ${CORE_SOURCES} ${GEN_UNITS})

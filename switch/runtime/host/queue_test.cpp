@@ -30,6 +30,7 @@
 #include "fepor/dispatch.h"
 #include "fepor/rt.h"
 #include "frame_queue.h"
+#include "state_env.h"
 #include "tev_spec.h"
 
 // Provided by the Clang profile runtime in PGO training builds only
@@ -479,6 +480,8 @@ void* guest_thread(void* arg) {
 
 }  // namespace
 
+int64_t image_of[32];  // as the renderer keeps them: the copy in each image
+
 int main(int argc, char** argv) {
     std::string iso = "out/game.iso";
     std::string card = "out/cards/work.raw";
@@ -523,6 +526,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     pthread_detach(th);
+    state_env_start();
     if (const char* pr = std::getenv("FEPOR_PROF")) {
         unsigned a = 0, b = 0;
         std::sscanf(pr, "%u:%u", &a, &b);
@@ -601,6 +605,7 @@ int main(int argc, char** argv) {
                 continue;
             }
             for (const Event& ev : batch) {
+                if (ev.shot) ev.shot->finish();  // no pictures here
                 c.events++;
                 if (g_fb_on) {
                     if (ev.kind == EventKind::Clear && ev.clear_color) fb_clear(ev.rgba[0], ev.rgba[1], ev.rgba[2]);
@@ -774,6 +779,7 @@ int main(int argc, char** argv) {
                         }
                         if (ev.efb_tex[k] >= 0) {
                             c.efb_refs++;
+                            if (image_of[ev.efb_tex[k] % 32] != ev.efb_tex[k]) bad(c, "copy overwritten", (uint64_t)ev.efb_tex[k]);
                             if (ev.snap[k]) bad(c, "EFB copy with CPU snapshot", (uint64_t)k);
                             continue;
                         }
@@ -785,6 +791,7 @@ int main(int argc, char** argv) {
                     }
                     if (ev.verts.empty() && !ev.map) bad(c, "empty draw");
                 } else if (ev.kind == EventKind::Copy) {
+                    image_of[ev.copy_id % 32] = ev.copy_id;
                     if (pe_hist_on) {
                         char k[96];
                         std::snprintf(k, sizeof k, "copy fmt %u copyfmt %u xfb %d", ev.pe_control & 7,
@@ -913,6 +920,11 @@ int main(int argc, char** argv) {
     const uint64_t frames = g_stats.game_frames;
     const GxStats gx = m.hw.gx_stats();
     fp_misses += fepor::rt::frame_queue_copy_fp_misses_and_reset();
+    uint64_t looked[3];
+    fepor::rt::frame_queue_hash_stats_and_reset(looked);
+    std::fprintf(stderr, "queue: textures: %llu MB unchanged, %llu MB looked at, %llu changed without a word\n",
+                 (unsigned long long)(looked[0] >> 20), (unsigned long long)(looked[1] >> 20),
+                 (unsigned long long)looked[2]);
     std::fprintf(stderr, "queue: copy fp misses=%llu\n", (unsigned long long)fp_misses);
     std::fprintf(stderr, "queue: audio: pushes=%llu samples=%llu rate=%u peak=%llu\n",
                  (unsigned long long)audio.pushes.load(), (unsigned long long)audio.samples.load(),

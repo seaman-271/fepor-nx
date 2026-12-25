@@ -47,9 +47,15 @@ private:
     bool ready_ = false;
     std::vector<Event> made_;
     std::vector<const Event*> list_;
-    std::vector<std::shared_ptr<fepor::rt::MapPacket>> packets_;
+    struct Model {
+        std::shared_ptr<fepor::rt::MapMesh> mesh;
+        std::shared_ptr<fepor::rt::MapSetup> setup;
+    };
+    std::vector<Model> models_;
+    static constexpr uint64_t kOwnSetups = 1ull << 63;  // the decoder counts from 1
+    uint64_t setups_ = 0;
     std::vector<std::shared_ptr<fepor::rt::GxRenderState>> states_;
-    size_t packetsUsed_ = 0, statesUsed_ = 0;
+    size_t modelsUsed_ = 0, statesUsed_ = 0;
     uint32_t serial_ = 0;
     struct Key {
         uint64_t hash;

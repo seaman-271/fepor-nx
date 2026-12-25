@@ -35,9 +35,10 @@ header, main, footer { max-width: 46rem; margin: 0 auto; padding: 0 1.25rem; }
 header { display: flex; gap: 1.1rem; align-items: flex-start; padding-top: 2.5rem; padding-bottom: 1rem; }
 header img { border-radius: 10px; flex: none; }
 header p { margin: .4rem 0 0; color: var(--muted); }
-h1, h2 { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; line-height: 1.2; text-wrap: balance; }
+h1, h2, h3 { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; line-height: 1.2; text-wrap: balance; }
 h1 { font-size: 2rem; margin: 0; }
 h2 { font-size: 1.35rem; margin: 0 0 .5rem; }
+h3 { font-size: 1.1rem; margin: 1.5rem 0 .5rem; }
 section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1.4rem 1.5rem; margin: 1.1rem 0; }
 section > p { margin: .5rem 0 1rem; }
 section > :last-child { margin-bottom: 0; }
@@ -64,7 +65,11 @@ select { font: inherit; color: inherit; background: var(--panel); border: 1px so
 .drop { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; padding: 1.1rem; border: 2px dashed var(--soft); border-radius: 8px; cursor: pointer; }
 .drop.over { border-color: var(--accent); background: var(--tile); }
 .drop input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-#discState { overflow-wrap: anywhere; min-width: 0; }
+.drop > [role=status] { overflow-wrap: anywhere; min-width: 0; }
+.options { display: grid; gap: .4rem; margin-top: .9rem; }
+.options label { display: flex; gap: .6rem; align-items: baseline; cursor: pointer; }
+.options label:has(:disabled) { color: var(--muted); cursor: default; }
+.options input { accent-color: var(--accent); }
 .good { color: var(--accent); font-weight: 600; }
 .bad { color: var(--bad); font-weight: 600; }
 

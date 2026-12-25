@@ -4,7 +4,9 @@
 // the deko3d renderer on the main thread.
 //
 // SD card layout (sdmc:/switch/fepor-nx/):
-//   game.iso                         GameCube USA disc image (GFEE01)
+//   *.iso or *.rvz                   GameCube USA disc image (GFEE01), any name
+//   japan.dat                        optional: Maniac and Japanese voices, made by the installer
+//   textures/                        optional: custom textures, see render/texture_pack.h
 //   saves/*.gci                      memory card slot A, one file per save (as in Dolphin's GCI folder)
 //   logs/game.log                    run log (overwritten each run)
 // Controls: A = A, B = B, X = X, Y = Y, Plus = START, ZL = L, ZR = R, R = Z,
@@ -14,6 +16,7 @@
 #include <switch.h>
 #include <switch/services/apm.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -22,7 +25,10 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
+#include <dirent.h>
 #include <fcntl.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -37,6 +43,7 @@
 #include "menu.h"
 #include "render_dk.h"
 #include "save_cards.h"
+#include "texture_pack.h"
 
 // ---- Crash diagnostics ----
 // libnx calls this weak hook from its crt0 exception entry with a register
@@ -277,13 +284,46 @@ constexpr const char* kAppDir = "sdmc:/switch/fepor-nx";
 constexpr const char* kLogsDir = "sdmc:/switch/fepor-nx/logs";
 constexpr const char* kSavesDir = "sdmc:/switch/fepor-nx/saves";
 constexpr const char* kLogFile = "sdmc:/switch/fepor-nx/logs/game.log";
-constexpr const char* kIsoFile = "sdmc:/switch/fepor-nx/game.iso";
+constexpr const char* kTexturesDir = "sdmc:/switch/fepor-nx/textures";
+constexpr const char* kJapanFile = "sdmc:/switch/fepor-nx/japan.dat";
 constexpr const char* kStamp = "fepor-nx-game " __DATE__ " " __TIME__;
 
 void make_dir(const char* path) {
     if (mkdir(path, 0777) != 0 && errno != EEXIST) {
         fepor::rt::log_printf("setup: mkdir %s failed (errno %d)\n", path, errno);
     }
+}
+
+Disc g_disc;
+
+// Open the game's disc image, whatever its file is called. Others, such as the
+// Japanese disc or another game, may lie beside it. Returns its path, or
+// nothing and what was wrong with the files.
+std::string open_disc_image(std::string* problems) {
+    std::vector<std::string> names;
+    if (DIR* dir = ::opendir(kAppDir)) {
+        while (const dirent* entry = ::readdir(dir)) {
+            const std::string name = entry->d_name;
+            if (name.size() < 5 || name[0] == '.') continue;  // "._x.iso" is a Mac's note about x.iso
+            const char* end = name.c_str() + name.size() - 4;
+            if (::strcasecmp(end, ".iso") == 0 || ::strcasecmp(end, ".rvz") == 0) names.push_back(name);
+        }
+        ::closedir(dir);
+    }
+    std::sort(names.begin(), names.end());
+    problems->clear();
+    for (const std::string& name : names) {
+        const std::string path = std::string(kAppDir) + "/" + name;
+        std::string err;
+        if (g_disc.open(path, &err)) {
+            if (g_disc.game_id() == "GFEE01") return path;
+            err = "is disc " + g_disc.game_id() + ", not GFEE01";
+        }
+        fepor::rt::log_printf("boot: %s: %s\n", path.c_str(), err.c_str());
+        *problems += name + ": " + err + "\n";
+    }
+    if (names.empty()) *problems = "Put your GameCube disc image there.";
+    return {};
 }
 
 void console_message(const char* line1, const char* line2) {
@@ -302,7 +342,6 @@ void console_message(const char* line1, const char* line2) {
     consoleExit(nullptr);
 }
 
-Disc g_disc;
 
 // Put the card chosen in the menu into slot A.
 void insert_card() {
@@ -439,16 +478,19 @@ int main(int, char**) {
     Machine& m = fepor::rt::machine();
     fepor::rt::log_printf("boot: machine initialized\n");
     std::string err;
-    if (!g_disc.open(kIsoFile, &err)) {
-        fepor::rt::log_printf("boot: %s\n", err.c_str());
-        console_message("Cannot open sdmc:/switch/fepor-nx/game.iso", "Put the GameCube USA disc image there.");
+    const std::string discFile = open_disc_image(&err);
+    if (discFile.empty()) {
+        console_message("No American disc image (.iso or .rvz) in sdmc:/switch/fepor-nx.", err.c_str());
         return 1;
     }
     fepor::rt::log_printf("boot: disc %s, %llu bytes (%s)\n", g_disc.game_id().c_str(),
-                          (unsigned long long)g_disc.size(), kIsoFile);
-    if (g_disc.game_id() != std::string("GFEE01")) {
-        fepor::rt::log_printf("boot: warning: disc id %s is not GFEE01 (Fire Emblem: Path of Radiance USA)\n",
-                              g_disc.game_id().c_str());
+                          (unsigned long long)g_disc.size(), discFile.c_str());
+
+    if (::access(kJapanFile, F_OK) == 0 && !g_disc.add_japan(kJapanFile, &err)) {
+        fepor::rt::log_printf("boot: %s: %s\n", kJapanFile, err.c_str());
+        console_message((std::string("Cannot use ") + kJapanFile + ":").c_str(),
+                        (err + ".\nMake it again with the installer, or delete it to play without it.").c_str());
+        return 1;
     }
 
     insert_card();
@@ -471,6 +513,8 @@ int main(int, char**) {
     if (fepor_nx::menu_state().skiplogos.load()) fepor::rt::skip_logos(m);
     if (!fepor_nx::forecast_load(g_disc)) fepor::rt::log_printf("boot: battle forecast artwork not found\n");
     if (!fepor_nx::border_load(g_disc)) fepor::rt::log_printf("boot: side border artwork not found\n");
+
+    fepor_nx::texture_pack().open(kTexturesDir);
 
     g_entry = entry;
     fepor::rt::log_printf("boot: starting renderer (guest starts after the renderer is ready)\n");
@@ -498,6 +542,7 @@ int main(int, char**) {
         console_message("Cannot start the guest thread.", "See logs/game.log on the SD card.");
     }
     queue->stop();
+    fepor_nx::texture_pack().stop();
     audio.shutdown();
     g_audio = nullptr;
     const fepor::rt::GxStats gx = m.hw.gx_stats();

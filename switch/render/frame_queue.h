@@ -57,6 +57,10 @@ struct NoInitAlloc {
     bool operator!=(const NoInitAlloc&) const noexcept { return false; }
 };
 
+// The player's texture for one in the game's memory, or -1 (texture_pack.cpp).
+int find_replacement(uint8_t format, uint32_t width, uint32_t height, const uint8_t* data, size_t size,
+                     const std::vector<uint8_t>* palette) noexcept;
+
 // Immutable RGBA8 snapshot, or a compact tiled I8 movie plane.
 struct TexSnap {
     uint32_t w = 0, h = 0;
@@ -65,6 +69,7 @@ struct TexSnap {
     // Unique id (never reused, also across TexSnap objects): the GPU texture
     // cache is keyed by it, so a freed snapshot's address cannot alias a new one.
     uint64_t uid = 0;
+    int replacement = -1;  // in the texture_pack()
     TexSnap() {
         static std::atomic<uint64_t> next{1};
         uid = next.fetch_add(1, std::memory_order_relaxed);
@@ -74,7 +79,8 @@ struct TexSnap {
 enum class EventKind : uint8_t { Draw, Copy, Clear, Present, Finish, SaveShot, LoadShot };
 
 struct Event {
-    std::shared_ptr<const MapPacket> map;
+    std::shared_ptr<const MapMesh> map;     // vertices the GPU transforms,
+    std::shared_ptr<const MapSetup> setup;  // and with what
     EventKind kind = EventKind::Finish;
 
     // Draw
@@ -90,8 +96,8 @@ struct Event {
     // Copy (EFB -> texture). id is also used by later Draw items.
     int64_t copy_id = 0;
     bool half_rate = false;  // Present: the game waits for every second refresh (big spells)
-    bool wide = true;       // Present: the game's layout, 16:9 or 4:3
     bool keep_picture = false;  // Present: a save state wants it
+    bool wide = true;           // Present: the game lays its pictures out for 16:9
     bool omit_swap = false;  // still execute all rendering and copy commands
     // Copy, Clear and Present rectangle
     uint32_t x = 0, y = 0, w = 0, h = 0;
@@ -117,7 +123,13 @@ public:
     // GX worker: draws go to the renderer in groups. A lock for every single one made
     // the two threads wait for each other whenever the renderer kept pace, and each
     // of these waits is a system call: scenes with 1800 draws took three times as long.
-    Event& next_draw() { return group_[grouped_]; }
+    // They are written straight into the ring, behind what the renderer may see.
+    Event& next_draw() {
+        if (!grouped_) start_group();
+        Event& ev = dropping_ ? spill_ : ring_[(tail_ + grouped_) % kMaxPending];
+        if (ev.kind != EventKind::Draw) ev = Event{};
+        return ev;
+    }
     // Add next_draw(), with its decoded vertices, to the group; `verts` receives a
     // recycled buffer (empty) for the next decode.
     void push_draw(std::vector<GxVertex>& verts);
@@ -143,11 +155,14 @@ public:
 
 private:
     static constexpr size_t kGroup = 64;
-    void publish(std::unique_lock<std::mutex>& lk);
+    void start_group();
+    void publish();  // with mu_ held
 
     // The GX worker's own. A draw never waits here while the worker is idle.
-    Event group_[kGroup];
-    size_t grouped_ = 0;
+    size_t grouped_ = 0;     // draws after tail_ that the renderer cannot see yet
+    size_t tail_ = 0;        // where the next group starts: head_ + count_
+    bool dropping_ = false;  // stopped without room: the group goes nowhere
+    Event spill_;
     std::vector<std::vector<GxVertex>> spare_;  // recycled vertex buffers
 
     alignas(64) mutable std::mutex mu_;
@@ -165,6 +180,7 @@ private:
     std::vector<Event> ring_ = std::vector<Event>(kMaxPending);
     std::vector<std::vector<GxVertex>> free_;  // recycled vertex buffers, guarded by mu_
     size_t head_ = 0, count_ = 0;              // guarded by mu_
+    std::atomic<size_t> in_ring_{0};           // count_, for a look without the lock
     std::atomic<bool> stopped_{false};
     std::atomic<uint64_t> enqueued_{0};
     std::atomic<uint32_t> efb_epoch_{0};
@@ -181,5 +197,7 @@ uint64_t frame_queue_wait_ns_and_reset();
 // Guest thread: EFB copies dropped because the RAM at the copy destination
 // changed after the copy; the renderer reads and resets the count.
 uint64_t frame_queue_copy_fp_misses_and_reset();
+// Bytes of textures not looked at again, bytes looked at, textures that changed unannounced.
+void frame_queue_hash_stats_and_reset(uint64_t (&out)[3]);
 
 }  // namespace fepor::rt

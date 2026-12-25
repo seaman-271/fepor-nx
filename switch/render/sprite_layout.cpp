@@ -134,7 +134,8 @@ bool SpriteRect::is_glyph(const GxTextureDesc& tex) const {
 
 SpriteKind SpriteRect::classify(const GxVertex* v, int count, const GxRenderState& st, const GxTextureDesc& tex,
                                 const SpriteHints& hints) {
-    if (!measure(v, count, st, tex)) return SpriteKind::Other;
+    measured = measure(v, count, st, tex);
+    if (!measured) return SpriteKind::Other;
     // The places below are those in the wide picture.
     const float narrow = hints.wide ? 1.f : .75f;
     const float x = (origin[0] + span[0] * .5f - kGuestCentre) * narrow + kGuestCentre, width = span[0] * narrow;

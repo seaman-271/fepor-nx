@@ -544,7 +544,8 @@ function direct(lines) {
       block = s !== '}';
       return l.replaceAll('st32(m, ea, ', 'wr32(ea, ').replaceAll('ld32(m, ea)', 'rd32(ea)');
     }
-    return l.replace(RE_BASE, (whole, op, n, offset, comma) => {
+    // GQR0 is always 0: the game sets it once, and only restored threads set it again.
+    return l.replaceAll('c.spr[912], ', '0u, ').replace(RE_BASE, (whole, op, n, offset, comma) => {
       if (n !== '1' && !(n in fixed)) return whole;
       const base = n === '1' ? 'r[1]' : `0x${fixed[n].toString(16)}u`;
       return `${op === 'ldfs' && n === '2' ? 'rdfs_const' : fast(op)}(ram_at(m, ${base}, ${signed(offset)})${comma ?? ''}`;

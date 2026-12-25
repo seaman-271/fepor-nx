@@ -11,7 +11,8 @@ using fepor::rt::Event;
 using fepor::rt::EventKind;
 using fepor::rt::GxRenderState;
 using fepor::rt::GxVertex;
-using fepor::rt::MapPacket;
+using fepor::rt::MapMesh;
+using fepor::rt::MapSetup;
 using fepor::rt::MapUniform;
 
 namespace {
@@ -58,9 +59,9 @@ int16_t s16(const uint8_t* p) { return int16_t(p[0] << 8 | p[1]); }
 void put16(uint8_t* p, int v) { p[0] = uint8_t(v >> 8), p[1] = uint8_t(v); }
 
 // Where a vertex is on the screen, -1..1. False behind the camera.
-bool project(const MapPacket& m, uint32_t i, float (&at)[2]) {
-    const MapUniform& u = m.u;
-    const uint8_t* b = m.bytes[i];
+bool project(const Event& ev, uint32_t i, float (&at)[2]) {
+    const MapUniform& u = ev.setup->u;
+    const uint8_t* b = ev.map->bytes[i];
     const float p[4] = {s16(b) * u.nm[0][3], s16(b + 2) * u.nm[0][3], s16(b + 4) * u.nm[0][3], 1.f};
     const float (*rows)[4] = u.pm;
     if (u.nm[2][3] >= 0.f && b[9]) rows = &u.tex[0][0] + (b[9] * 6 - 3);  // as in map.vert
@@ -89,21 +90,26 @@ size_t InBetween::collect(std::vector<Event>& batch, size_t from) {
 }
 
 bool InBetween::blend_map(const Event& a, const Event& b, Event& out) {
-    const MapPacket &from = *a.map, &to = *b.map;
-    const uint32_t count = to.count;
+    const MapSetup &from = *a.setup, &to = *b.setup;
+    const auto &before = a.map->bytes, &after = b.map->bytes;
+    const uint32_t count = b.map->count;
+    if (from.u.nm[0][3] == 0.f || to.u.nm[0][3] == 0.f) return false;  // float positions
     float p[2], q[2];
     for (const uint32_t i : {0u, count / 2, count - 1})
-        if (project(from, i, p) && project(to, i, q) && jumps(p, q)) return false;
-    if (packetsUsed_ == packets_.size()) packets_.push_back(std::make_shared<MapPacket>());
-    MapPacket& mid = *packets_[packetsUsed_];
-    mid.u = to.u;
+        if (project(a, i, p) && project(b, i, q) && jumps(p, q)) return false;
+    if (modelsUsed_ == models_.size())
+        models_.push_back({std::make_shared<MapMesh>(MapMesh::limit), std::make_shared<MapSetup>()});
+    MapMesh& mid = *models_[modelsUsed_].mesh;  // keeps the id 0: nobody may take it for another
+    MapSetup& setup = *models_[modelsUsed_].setup;
     mid.count = count;
-    std::memcpy(mid.bytes, to.bytes, size_t(count) * 24);
-    MapUniform& u = mid.u;
+    std::memcpy(mid.bytes.get(), after.get(), size_t(count) * 24);
+    setup.u = to.u;
+    setup.id = kOwnSetups | ++setups_;
+    MapUniform& u = setup.u;
     // The scale of the coordinates and the number of coordinate sets sit in the fourth column
-    // of nm. Packets are reused: entries past that number hold leftovers.
+    // of nm. Setups are reused: entries past that number hold leftovers.
     if (from.u.nm[0][3] != to.u.nm[0][3] || from.u.nm[1][3] != to.u.nm[1][3] || from.u.nm[2][3] != to.u.nm[2][3] ||
-        std::memcmp(from.u.info, to.u.info, size_t(to.u.nm[1][3]) * sizeof u.info[0]) || std::memcmp(from.u.flags, to.u.flags, sizeof u.flags))
+        std::memcmp(from.u.info, to.u.info, std::min<size_t>(5, size_t(to.u.nm[1][3])) * sizeof u.info[0]) || std::memcmp(from.u.flags, to.u.flags, sizeof u.flags))
         return false;
     half_all(u.pm, from.u.pm);
     half_all(u.nm, from.u.nm);
@@ -114,17 +120,20 @@ bool InBetween::blend_map(const Event& a, const Event& b, Event& out) {
     if (from.u.depth[3] == to.u.depth[3]) {  // the number of lights
         half_all(u.lp, from.u.lp);
         half_all(u.lc, from.u.lc);
+        if (to.u.nm[1][3] == 6.f)  // the sixth coordinate set, see MapUniform
+            for (int r = 4; r < 7; r++)
+                if (std::abs(from.u.lp[r][3] - to.u.lp[r][3]) >= kCell) std::memcpy(u.lp[4], to.u.lp[4], sizeof u.lp[4] * 3);
     }
     for (int i = 0; i < 5; i++) {
         float most = 0.f;
         for (int r = 0; r < 3; r++) most = std::max(most, std::abs(from.u.tex[i][r][3] - to.u.tex[i][r][3]));
-        const bool bones = from.u.nm[2][3] >= 0.f && from.bytes[0][9];
+        const bool bones = from.u.nm[2][3] >= 0.f && before[0][9];
         if (bones || most < kCell) half_all(u.tex[i], from.u.tex[i]);
     }
-    if (std::memcmp(from.bytes, to.bytes, size_t(count) * 24)) {
+    if (std::memcmp(before.get(), after.get(), size_t(count) * 24)) {
         const bool wide = to.u.nm[2][3] < 0.f;  // 16-bit normals
         for (uint32_t i = 0; i < count; i++) {
-            const uint8_t *x = from.bytes[i], *y = to.bytes[i];
+            const uint8_t *x = before[i], *y = after[i];
             uint8_t* o = mid.bytes[i];
             if (!wide && x[9] != y[9]) return false;  // other bones
             for (int k = 0; k < (wide ? 6 : 3); k++) put16(o + 2 * k, (s16(x + 2 * k) + s16(y + 2 * k)) >> 1);
@@ -133,7 +142,8 @@ bool InBetween::blend_map(const Event& a, const Event& b, Event& out) {
             for (int k = 12; k < 16; k++) o[k] = uint8_t((x[k] + y[k] + 1) >> 1);
         }
     }
-    out.map = packets_[packetsUsed_++];
+    out.map = models_[modelsUsed_].mesh;
+    out.setup = models_[modelsUsed_++].setup;
     return true;
 }
 
@@ -193,9 +203,11 @@ bool InBetween::blend_state(const Event& a, const Event& b, Event& out) {
 // Returns whether `out` differs from b.
 bool InBetween::blend(const Event& a, const Event& b, Event& out, bool& jumped) {
     out.map.reset();
+    out.setup.reset();
     const bool still =
-        b.map ? !std::memcmp(&a.map->u, &b.map->u, sizeof(MapUniform)) &&
-                    !std::memcmp(a.map->bytes, b.map->bytes, size_t(b.map->count) * 24)
+        b.map ? !std::memcmp(&a.setup->u, &b.setup->u, sizeof(MapUniform)) &&
+                    ((a.map->id && a.map->id == b.map->id) ||
+                     !std::memcmp(a.map->bytes.get(), b.map->bytes.get(), size_t(b.map->count) * 24))
               : !std::memcmp(a.verts.data(), b.verts.data(), b.verts.size() * sizeof(GxVertex));
     bool moved = false;
     if (!still) {
@@ -208,6 +220,7 @@ bool InBetween::blend(const Event& a, const Event& b, Event& out, bool& jumped) 
     if (!recoloured) out.state = b.state;
     if (!moved) {
         out.map = b.map;
+        out.setup = b.setup;
         if (!b.map) out.verts.assign(b.verts.begin(), b.verts.end());
     }
     out.kind = b.kind;
@@ -222,7 +235,7 @@ const std::vector<const InBetween::Event*>* InBetween::build() {
     list_.clear();
     for (const Event& ev : next_) list_.push_back(&ev);
     if (made_.size() < next_.size()) made_.resize(next_.size());
-    packetsUsed_ = statesUsed_ = 0;
+    modelsUsed_ = statesUsed_ = 0;
     std::vector<uint8_t> done(next_.size()), taken(previous_.size());
     uint32_t moving = 0, jumped = 0, paired = 0, draws = 0;
     // First the draws that have equal vertices, then by shape, texture and state. The n-th

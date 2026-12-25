@@ -33,6 +33,10 @@ void Renderer::reset_textures() {
     needTexReset_ = false;
     texImages_ = 0;
     texRun_.serial = 0;
+    waiting_.clear();
+    moreWaiting_ = false;
+    replacedBytes_ = 0;
+    framesSinceReset_ = 0;
     frameActive_ = false;
 }
 
@@ -116,6 +120,124 @@ void Renderer::upload_mipmaps(DkCmdBuf cb, const DkCopyBuf& src, const DkImageVi
     stats_.mipTextures++;
 }
 
+// The replacement of a texture, or 0 when the original has to do for now.
+uint32_t Renderer::upload_replacement(const TexSnap& snap) {
+    constexpr uint32_t kPerFrame = 8u << 20;  // leaves half of the staging memory to the game's own textures
+    const std::shared_ptr<const PackImage> image = texture_pack().image(snap.replacement);
+    if (!image) {
+        if (!texture_pack().failed(snap.replacement)) waiting_.push_back({snap.uid, snap.replacement});
+        return 0;
+    }
+    uint32_t levels = uint32_t(image->levels.size());
+    uint32_t bytes = 0;
+    for (const PackImage::Level& level : image->levels) bytes += (uint32_t(level.bytes) + 63u) & ~63u;
+    if (replacedInFrame_ && replacedInFrame_ + bytes > kPerFrame) {
+        waiting_.push_back({snap.uid, snap.replacement});
+        moreWaiting_ = true;
+        return 0;
+    }
+    if (nextDesc_ >= kMaxImageDescs) return 0;
+
+    const PackImage::Level& base = image->levels[0];
+    DkImageLayoutMaker maker;
+    dkImageLayoutMakerDefaults(&maker, device_);
+    switch (image->format) {
+        case PackImage::Format::Rgba8: maker.format = DkImageFormat_RGBA8_Unorm; break;
+        case PackImage::Format::Bc1: maker.format = DkImageFormat_RGBA_BC1; break;
+        case PackImage::Format::Bc2: maker.format = DkImageFormat_RGBA_BC2; break;
+        case PackImage::Format::Bc3: maker.format = DkImageFormat_RGBA_BC3; break;
+        case PackImage::Format::Bc7: maker.format = DkImageFormat_RGBA_BC7_Unorm; break;
+    }
+    maker.dimensions[0] = base.width;
+    maker.dimensions[1] = base.height;
+    maker.dimensions[2] = 1;
+    const uint32_t block = image->block_height();
+    if (fix_tile_height(maker, (base.height + block - 1) / block)) levels = 1;
+    maker.mipLevels = levels;
+    DkImageLayout layout;
+    dkImageLayoutInitialize(&layout, &maker);
+    const uint64_t size = dkImageLayoutGetSize(&layout), align = dkImageLayoutGetAlignment(&layout);
+    const uint64_t offset = (imgPool_.used + align - 1) / align * align;
+    if (replacedBytes_ + size > replacedLimit_ || offset + size > imgPool_.size) {
+        // Drop those of earlier scenes, but not again and again when one scene is too much.
+        if (framesSinceReset_ > 1200 && size <= replacedLimit_) needTexReset_ = true;
+        return 0;
+    }
+
+    Slot& s = slots_[curSlot_];
+    uint8_t* to;
+    DkGpuAddr from;
+    const uint32_t staging = (s.stagingUsed + 63u) & ~63u;
+    if (staging + bytes <= kStagingSize && bytes <= kPerFrame) {
+        to = s.cpu + kStagingOff + staging;
+        from = s.gpu + kStagingOff + staging;
+        s.stagingUsed = staging + bytes;
+    } else {
+        DkMemBlock large = create_block(device_, (bytes + 0xFFFu) & ~0xFFFu, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+        if (!large) return 0;
+        s.largeUploads.push_back(large);
+        to = (uint8_t*)dkMemBlockGetCpuAddr(large);
+        from = dkMemBlockGetGpuAddr(large);
+    }
+    const uint64_t uploadStart = fepor::rt::profile_ns();
+    DkImage target;
+    dkImageInitialize(&target, &layout, imgPool_.mem, uint32_t(offset));
+    imgPool_.used = uint32_t(offset + size);
+    replacedBytes_ += size;
+    replacedInFrame_ += bytes;
+    DkImageView view;
+    dkImageViewDefaults(&view, &target);
+    DkImageDescriptor desc;
+    dkImageDescriptorInitialize(&desc, &view, false, false);
+    const uint32_t id = nextDesc_++;
+    dkCmdBufPushData(s.cb, miscGpu_ + kMiscImageSet + id * kDescSize, &desc, kDescSize);
+    descDirty_ = true;
+    uint32_t at = 0;
+    for (uint32_t i = 0; i < levels; i++) {
+        const PackImage::Level& level = image->levels[i];
+        std::memcpy(to + at, image->data.get() + level.offset, level.bytes);
+        DkImageView one = view;
+        one.mipLevelOffset = uint8_t(i);
+        one.mipLevelCount = 1;
+        const DkCopyBuf source{from + at, 0, 0};
+        const DkImageRect rect{0, 0, 0, level.width, level.height, 1};
+        dkCmdBufCopyBufferToImage(s.cb, &source, &one, &rect, 0);
+        at += (uint32_t(level.bytes) + 63u) & ~63u;
+    }
+    texBarrier_ = true;
+    stats_.texUploadNs += fepor::rt::profile_ns() - uploadStart;
+    stats_.texUploadBytes += bytes;
+    stats_.newTextures++;
+    texImages_++;
+    descLevels_[id] = uint8_t(levels | kReplaced);
+    if (menu_state().loaded++ < 4)
+        log_printf("textures: %ux%u shown as %ux%u, %u levels\n", snap.w, snap.h, base.width, base.height, levels);
+    return id;
+}
+
+// Forget the originals whose replacement has arrived: their next draw takes it.
+void Renderer::show_replacements() {
+    const uint32_t changes = texture_pack().changes();
+    if (changes == replacementsSeen_ && !moreWaiting_) return;
+    replacementsSeen_ = changes;
+    moreWaiting_ = false;
+    size_t bytes = 0, kept = 0;
+    for (const Waiting& w : waiting_) {
+        std::shared_ptr<const PackImage> image;
+        if (bytes < (8u << 20)) image = texture_pack().image(w.replacement);
+        else moreWaiting_ = true;
+        if (image) {
+            bytes += image->bytes;
+            texMap_.erase(w.uid);
+            if (texUidKey_[uid_slot(w.uid)] == w.uid) texUidKey_[uid_slot(w.uid)] = 0;
+        } else if (!texture_pack().failed(w.replacement)) {
+            waiting_[kept++] = w;
+        }
+    }
+    waiting_.resize(kept);
+    texRun_.serial = 0;
+}
+
 // Image descriptor of a texture, uploading it when it is new. plane: 0 to 2
 // for the pictures of a movie, else -1.
 uint32_t Renderer::gpu_texture(const std::shared_ptr<const TexSnap>& snap, int plane, uint32_t levels) {
@@ -128,6 +250,13 @@ uint32_t Renderer::gpu_texture(const std::shared_ptr<const TexSnap>& snap, int p
     if (const uint32_t desc = cached_texture(snap->uid)) {
         stats_.texHits++;
         return desc;
+    }
+    if (textureMode_ == 1 && plane < 0 && snap->replacement >= 0) {
+        if (const uint32_t desc = upload_replacement(*snap)) {
+            texMap_.emplace(snap->uid, GpuTex{desc, snap});
+            remember_texture(snap->uid, desc);
+            return desc;
+        }
     }
     Slot& s = slots_[curSlot_];
     // A second draw in this slot must not overwrite an earlier draw's picture.

@@ -41,6 +41,7 @@ void write_fog(float zw, float w, float sx)
     v_fogX = V.fogA.w != 0.0 ? zw : (sx - V.fogRange.x) * V.fogRange.y * w;
 }
 #endif
+float f32(uvec4 x) {return uintBitsToFloat((x.x<<24u)|(x.y<<16u)|(x.z<<8u)|x.w);}
 float s16(uvec2 x) {
     return float(bitfieldExtract(int((x.x<<8u)|x.y),0,16));
 }
@@ -53,10 +54,21 @@ vec3 coord(int i, vec3 p, vec3 n, vec3 color, vec2 a, vec2 b) {
     int k=3*i;
     return vec3(dot(V.tex[k],q),dot(V.tex[k+1],q),t.w!=0.0?dot(V.tex[k+2],q):1.0);
 }
+// The sixth set sits in the slots of lights 4-7: such draws have at most four.
+vec3 coord5(vec3 p, vec3 n, vec3 color, vec2 a, vec2 b) {
+    vec4 t=V.lp[7];
+    int r=int(t.x);
+    vec3 v=r==0?p:r==1?n:r==2?color:r==5?vec3(a,1):r==6?vec3(b,1):vec3(0);
+    if(t.y!=0.0) return vec3(v.xy,1);
+    vec4 q=vec4(v.xy,t.z!=0.0?v.z:1.0,1);
+    return vec3(dot(V.lp[4],q),dot(V.lp[5],q),t.w!=0.0?dot(V.lp[6],q):1.0);
+}
 vec4 packColor(vec4 c) {return floor(clamp(c,0.0,1.0)*255.0+0.5)/255.0;}
 void main() {
+    bool real=V.nm[0].w==0.0;  // float positions, packed another way: see mapDraw() in gx.cpp
     vec3 p=vec3(s16(b0.xy),s16(b0.zw),s16(b1.xy))*V.nm[0].w;
     ivec3 raw=ivec3(b1.zw,b2.x);
+    if(real) { p=vec3(f32(b0),f32(b1),f32(b2)); raw=ivec3(b5.xyz); }
     vec3 n=vec3(bitfieldExtract(raw,0,8))*(V.depth.z/64.0);
     bool wide=V.nm[2].w<0.0;
     if(wide) n=vec3(s16(b1.zw),s16(b2.xy),s16(b2.zw))*(V.depth.z/16384.0);
@@ -65,7 +77,7 @@ void main() {
     vec4 point=vec4(p,1);
     vec3 view=vec3(dot(V.pm[0],point),dot(V.pm[1],point),dot(V.pm[2],point));
     vec3 normal=vec3(dot(V.nm[0].xyz,n),dot(V.nm[1].xyz,n),dot(V.nm[2].xyz,n));
-    int slot=int(b2.y);
+    int slot=real?0:int(b2.y);
     if(!wide && slot!=0) {
         int k=slot*6-3;
         view=vec3(dot(V.tex[k],point),dot(V.tex[k+1],point),dot(V.tex[k+2],point));
@@ -105,6 +117,7 @@ void main() {
     if(V.nm[1].w>=3.0) v_uv2=coord(2,p,n,col.rgb,a,b);
     if(V.nm[1].w>=4.0) v_uv3=coord(3,p,n,col.rgb,a,b);
     if(V.nm[1].w>=5.0) v_uv4=coord(4,p,n,col.rgb,a,b);
+    if(V.nm[1].w>=6.0) v_uv5=coord5(p,n,col.rgb,a,b);
     if(V.pick.x==1.0) v_uv0=v_uv1;
     if(V.pick.x==2.0) v_uv0=v_uv2;
     float w=-view.z;

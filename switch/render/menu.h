@@ -22,6 +22,7 @@ struct MenuState {
     std::atomic<int> aspect{0};     // 0 16:9, 1 the original 4:3 without any widescreen change
     std::atomic<int> movie{0};      // movies at 0 original 4:3, 1 stretched, 2 zoomed
     std::atomic<int> film{1};       // remove the movies' interlacing lines (movie_film.h)
+    std::atomic<int> precache{0};   // read all custom textures into memory at the start
     std::atomic<int> skiplogos{0};  // applied to the guest at boot
     std::atomic<int> menuhold{1};   // Minus opens the menu 0 when pressed, 1 when held
     std::atomic<int> smaa{0};       // smooth the edges of the 3D scene (render_effects.cpp)

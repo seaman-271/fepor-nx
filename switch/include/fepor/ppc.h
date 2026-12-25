@@ -44,7 +44,9 @@ using HostFn = void (*)(Context&);
 /// Thrown by generated code to abandon the host frames of a guest call chain (a thread resumed after an
 /// interrupt-time context switch continues from the interrupted instruction, not from the handler).
 struct Unwind {};
-[[noreturn]] inline void unwind() { throw Unwind{}; }
+/// A jump back to the innermost rt::hle_run() of this guest thread: generated frames own nothing, and
+/// C++ exceptions are slow.
+[[noreturn]] void unwind();
 
 }  // namespace fepor
 

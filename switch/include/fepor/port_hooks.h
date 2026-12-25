@@ -50,4 +50,41 @@ struct Unpacking {
 /// last items and lets interrupts in between the parts.
 Unpacking unpack_part(uint8_t* ram, Unpacking at, uint32_t end);
 
+// ---- Maniac (difficulty.cpp)
+
+/// The difficulty as the fog of war knows it: Maniac has the fog of Hard.
+uint32_t fog_difficulty(uint32_t difficulty);
+/// The difficulty for what finishing the game unlocks: Maniac counts as Hard.
+uint32_t cleared_difficulty(uint32_t difficulty);
+/// Set if the player's japan.dat has the units of Maniac. Without them there is no Maniac.
+extern bool maniac_available;
+/// Set if japan.dat has the Japanese voices of the movies (boot.cpp).
+extern bool undub_available;
+/// The last choice in the window that asks for the difficulty.
+inline int32_t last_difficulty() { return maniac_available ? 3 : 2; }
+/// The file with a map's units for Maniac and Easy (80041514): Maniac has its own.
+uint32_t maniac_unit_file(uint8_t* ram, uint32_t name);
+/// The number at guest address `at`, in a row of the experience table (801f19a0 to 801f1ce8).
+uint32_t difficulty_value(const uint8_t* ram, uint32_t row, uint32_t at);
+/// The window that asks for the difficulty of a new game: places four choices instead of three
+/// (801dc588), draws the fourth (801dcd3c) and gives the text below it.
+void difficulty_layout(Context& c);
+void difficulty_draw(Context& c);
+uint32_t difficulty_text(uint8_t* ram, uint32_t window, uint32_t text);
+
+// ---- Changed memory (machine.cpp)
+
+/// `n` bytes at guest address `ea` hold new data that the graphics may use. The game says so
+/// itself: it must empty the processor's cache (DCFlushRange, DCStoreRange) after writing a
+/// texture, or the GPU would not see it. The runtime says it for what it writes.
+void memory_written(uint32_t ea, uint32_t n);
+
+/// A number that changes whenever memory_written() named one of these bytes (offset into the
+/// host's buffer). Take it before reading the bytes.
+uint64_t memory_stamp(uint32_t at, uint32_t n);
+
+/// The same for blocks of 64 KiB: quicker, but it also changes for neighbours. Take it before
+/// memory_stamp().
+uint64_t memory_stamp_blocks(uint32_t at, uint32_t n);
+
 }  // namespace fepor

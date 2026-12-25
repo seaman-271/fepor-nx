@@ -2,19 +2,21 @@
 #include "mesh_info.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 
 namespace fepor_nx {
 
-void MeshInfo::build(const uint8_t* data, unsigned vertexCount, uint16_t* indices) {
+void MeshInfo::build(const uint8_t* data, unsigned vertexCount, uint16_t* indices, bool real) {
     constexpr unsigned kHashSize = 128;
-    int low[3] = {32767, 32767, 32767}, high[3] = {-32768, -32768, -32768};
+    constexpr float kFar = 1e30f;
+    float low[3] = {kFar, kFar, kFar}, high[3] = {-kFar, -kFar, -kFar};
     uint16_t last[kHashSize]{};  // hash -> vertex + 1
     unique = 0;
     rigid = true;
     otherMatrix = false;
-    for (Part& part : parts) part = {{32767, 32767, 32767}, {-32768, -32768, -32768}};
+    for (Part& part : parts) part = {{kFar, kFar, kFar}, {-kFar, -kFar, -kFar}};
     for (unsigned i = 0; i < vertexCount; ++i) {
         const uint8_t* p = data + kVertexBytes * i;
         // Two vertices are the same only when all 24 bytes agree. A hash
@@ -27,11 +29,16 @@ void MeshInfo::build(const uint8_t* data, unsigned vertexCount, uint16_t* indice
         last[hash] = i + 1;
         indices[i] = i;
         ++unique;
-        rigid = rigid && p[9] == 0;  // matrix index
-        otherMatrix = otherMatrix || p[9] >= kMatrices;
-        Part& part = parts[p[9] < kMatrices ? p[9] : 0];
+        const unsigned matrix = real ? 0 : p[9];
+        rigid = rigid && matrix == 0;
+        otherMatrix = otherMatrix || matrix >= kMatrices;
+        Part& part = parts[matrix < kMatrices ? matrix : 0];
         for (int j = 0; j < 3; ++j) {
-            const int x = (int16_t)(p[2 * j] << 8 | p[2 * j + 1]);  // big-endian position
+            float x = (int16_t)(p[2 * j] << 8 | p[2 * j + 1]);  // big-endian position
+            if (real) {
+                const uint8_t* b = p + 4 * j;
+                x = std::bit_cast<float>(uint32_t(b[0]) << 24 | uint32_t(b[1]) << 16 | uint32_t(b[2]) << 8 | b[3]);
+            }
             low[j] = std::min(low[j], x);
             high[j] = std::max(high[j], x);
             part.low[j] = std::min(part.low[j], x);
@@ -45,7 +52,8 @@ void MeshInfo::build(const uint8_t* data, unsigned vertexCount, uint16_t* indice
 }
 
 bool MeshInfo::bounds(const fepor::rt::MapUniform& u, const float* viewport, GuestBox& box) const {
-    if (!(u.nm[0][3] > 0 && viewport[2] > 0 && viewport[3] > 0)) return false;
+    if (!(u.nm[0][3] >= 0 && viewport[2] > 0 && viewport[3] > 0)) return false;
+    const float positionScale = u.nm[0][3] > 0 ? u.nm[0][3] : 1.f;  // 0: float positions
     const bool wide = u.nm[2][3] < 0;  // 16-bit normals take the place of the matrix number
     if (!wide && otherMatrix) return false;
     box = GuestBox{1e6f, -1e6f, 1e6f, -1e6f};
@@ -59,9 +67,9 @@ bool MeshInfo::bounds(const fepor::rt::MapUniform& u, const float* viewport, Gue
             middle[j] = rows[j][3];
             reach[j] = 0;
             for (int k = 0; k < 3; ++k) {
-                const float m = rows[j][k] * u.nm[0][3];
-                middle[j] += m * (wide ? center[k] : .5f * float(part.low[k] + part.high[k]));
-                reach[j] += std::abs(m) * (wide ? radius[k] : .5f * float(part.high[k] - part.low[k]));
+                const float m = rows[j][k] * positionScale;
+                middle[j] += m * (wide ? center[k] : .5f * (part.low[k] + part.high[k]));
+                reach[j] += std::abs(m) * (wide ? radius[k] : .5f * (part.high[k] - part.low[k]));
             }
         }
         const float nearW = -middle[2] - reach[2], farW = -middle[2] + reach[2];
@@ -85,9 +93,9 @@ bool MeshInfo::bounds(const fepor::rt::MapUniform& u, const float* viewport, Gue
 // normals or several matrices, and those that cross the near plane, count as visible.
 bool MeshInfo::outside(const fepor::rt::MapUniform& u, const float* viewport, int left, int top, int right,
                        int bottom) const {
-    if (!rigid || !(u.nm[2][3] > 0 && u.nm[0][3] > 0 && viewport[2] > 0 && viewport[3] > 0)) return false;
+    if (!rigid || !(u.nm[2][3] > 0 && u.nm[0][3] >= 0 && viewport[2] > 0 && viewport[3] > 0)) return false;
     float c[3], r[3];  // box in view space
-    const float positionScale = u.nm[0][3];
+    const float positionScale = u.nm[0][3] > 0 ? u.nm[0][3] : 1.f;
     for (int j = 0; j < 3; ++j) {
         const float* m = u.pm[j];
         c[j] = m[3];

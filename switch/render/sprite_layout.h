@@ -16,6 +16,8 @@ constexpr float kNarrowLeft = 76.f, kNarrowRight = 532.f;  // edges of a 4:3 pic
 constexpr float kNarrowWidth = kNarrowRight - kNarrowLeft;
 // Elements at the sides of the 4:3 layout move this far to reach the screen's sides.
 constexpr float kMoveLeft = -61.f, kMoveRight = 62.f;
+// The frame of the big dialogue box moves this far out when the box fills the width.
+constexpr float kBoxApart = 70.25f;
 // The HP bars of a fight on the map move down to the bottom edge, away from the
 // units: 138 lines of 720, a whole number of pixels at every resolution.
 constexpr float kFightBarDrop = 138.f * kGuestHeight / 720.f;
@@ -70,7 +72,8 @@ struct SpriteCell {
     float shift = 0;  // guest pixels to the right
     float drop = 0;   // guest pixels down
     // Pictures of the base that fill the wide screen (render_base.cpp).
-    enum class Fill : uint8_t { None, Picture, Width, BarLeft, BarRight };
+    // Apart: every corner moves outwards by kBoxApart.
+    enum class Fill : uint8_t { None, Picture, Width, Apart, BarLeft, BarRight };
     Fill fill = Fill::None;
     float uExtend = 0;  // of the inner edge of a bar
     float uvLow[2]{}, uvHigh[2]{};
@@ -101,9 +104,15 @@ struct SpriteRect {
     float uvStart[2];          // texture coordinates at the left / top edge
     float edge[2];             // clip-space position of the left / top edge
     float texels[2];           // size in the texture
+    bool measured = false;
 
     SpriteKind classify(const fepor::rt::GxVertex* v, int count, const fepor::rt::GxRenderState& st,
                         const fepor::rt::GxTextureDesc& tex, const SpriteHints& hints);
+    // After classify(): shown whole and as big as the parts of a portrait that move.
+    bool small_tile(const fepor::rt::GxTextureDesc& tex, bool wide) const {
+        return tex.format == kGxC8 && within(tex.width, 8, 48) && within(tex.height, 8, 40) && whole(tex, .02f) &&
+               natural_size(wide);
+    }
     void align_pixels(const NativeGrid& grid, float shift, const fepor::rt::GxRenderState& st, float w);
     // Start on the pixel the left and top edges touch, even when they miss its centre.
     bool align_filler(const fepor::rt::GxVertex* v, const fepor::rt::GxTextureDesc& tex, const NativeGrid& grid,

@@ -74,6 +74,7 @@ static void close_panel_joint(uint8_t* p) {
 }
 
 std::atomic<uint64_t> g_copy_fp_miss{0};
+std::atomic<uint64_t> g_hash_saved{0}, g_hash_done{0}, g_hash_stale{0};  // bytes, bytes, textures
 constexpr size_t kRamLimit = kRamSize + kRamSlack;
 constexpr size_t kTexCacheLimit = 96u << 20;
 
@@ -254,6 +255,7 @@ struct EfbCopy {
     int64_t id = 0;
 };
 struct KnownCopy : EfbCopy {  // EfbCopy itself goes into save states
+    uint64_t used = 0;       // when a draw last showed it, see new_copy_id()
     uint64_t ram_spots = 0;  // fingerprint of a few places only
     uint32_t checked = 0;    // all of it was compared in this generation of the memos
 };
@@ -294,6 +296,7 @@ public:
         Event& ev = q_->next_draw();
         ev.kind = EventKind::Draw;
         ev.map = std::move(d.map);
+        ev.setup = std::move(d.setup);
         ev.prim = d.prim;
         ev.state = cur_state_;
         ev.used_tex = used;
@@ -331,7 +334,9 @@ public:
             const uint32_t h = std::min<uint32_t>(h0, (uint32_t)kEfbH - y);
             Event ev;
             ev.kind = EventKind::Copy;
-            ev.copy_id = next_copy_id_++;
+            efb_.erase(std::remove_if(efb_.begin(), efb_.end(), [&](const EfbCopy& e) { return e.addr == c.dest; }),
+                       efb_.end());
+            ev.copy_id = new_copy_id();
             ev.x = x;
             ev.y = y;
             ev.w = w;
@@ -339,6 +344,7 @@ public:
             ev.format = c.format;
             ev.pe_control = c.pe_control;
             KnownCopy t;
+            t.used = ++copy_clock_;
             t.addr = c.dest;
             t.width = c.half_scale ? w / 2 : w;
             t.height = c.half_scale ? h / 2 : h;
@@ -347,13 +353,10 @@ public:
             t.ram_len = copy_image_size(c.format, t.width, t.height);
             const uint32_t a = c.dest & 0x01FFFFFFu;
             if (a <= kRamLimit && t.ram_len <= kRamLimit - a) {
-                t.ram_fp = hash_bytes(ram + a, t.ram_len);
+                t.ram_fp = content_hash(ram, a, (uint32_t)t.ram_len);
                 t.ram_spots = hash_spots(ram + a, t.ram_len);
             }
-            efb_.erase(std::remove_if(efb_.begin(), efb_.end(), [&](const EfbCopy& e) { return e.addr == c.dest; }),
-                       efb_.end());
             efb_.push_back(t);
-            if (efb_.size() > 64) efb_.erase(efb_.begin());
             efb_rebuild();
             const uint32_t dest = c.dest & 0x01FFFFFFu;
             for (int m = 0; m < 8; m++) {
@@ -392,7 +395,7 @@ public:
         const uint8_t* ram = machine().ram_ptr();
         const auto valid = [&](const EfbCopy& t) {
             const uint32_t a = t.addr & 0x01FFFFFFu;
-            return next_copy_id_ - t.id < kKeptCopies && a <= kRamLimit && t.ram_len <= kRamLimit - a &&
+            return a <= kRamLimit && t.ram_len <= kRamLimit - a &&
                    hash_bytes(ram + a, t.ram_len) == t.ram_fp;
         };
         sync_efb_epoch();
@@ -403,6 +406,7 @@ public:
         io.list(kept, 64);
         if (!io.saving()) {
             // Everything remembered here was about the other memory.
+            hash_memo_.clear();
             cur_state_valid_ = false;
             tlut_serial_ = 0xFFFFFFFFu;
             pal_hash_cache_.clear();
@@ -445,7 +449,7 @@ public:
 private:
     // Direct-mapped cache of resolved texture snapshots for the current frame.
     // It has the same "texture bytes do not change within a frame" assumption as
-    // hash_memo_, so it is cleared everywhere hash_memo_ is cleared.
+    // the vertex list; clear_memos() ends it.
     struct SnapCacheEntry {
         uint32_t addr = 0, width = 0, height = 0, format = 0, tlut_offset = 0;
         uint64_t pal_hash = 0;
@@ -468,6 +472,28 @@ private:
             snap_gen_ = 1;
         }
     }
+    // The renderer keeps a copy in image number id % kKeptCopies. The game can show a copy for
+    // minutes (the map on the Conditions screen is drawn once) while others are made every
+    // frame. So take the next image whose copy is gone, or the one not shown for longest.
+    int64_t new_copy_id() {
+        bool taken[kKeptCopies] = {};
+        for (const KnownCopy& t : efb_) taken[t.id % kKeptCopies] = true;
+        int64_t id = next_copy_id_;
+        while (id < next_copy_id_ + kKeptCopies && taken[id % kKeptCopies]) ++id;
+        if (id == next_copy_id_ + kKeptCopies) {
+            const auto oldest = std::min_element(efb_.begin(), efb_.end(), [](const KnownCopy& a, const KnownCopy& b) {
+                return a.used < b.used;
+            });
+            id = next_copy_id_;
+            while (id % kKeptCopies != oldest->id % kKeptCopies) ++id;
+            const uint32_t addr = oldest->addr & 0x01FFFFFFu;
+            efb_.erase(oldest);
+            for (int m = 0; m < 8; m++)
+                if (map_res_[m].valid && (map_res_[m].addr & 0x01FFFFFFu) == addr) invalidate_map(m);
+        }
+        next_copy_id_ = id + 1;
+        return id;
+    }
     void sync_efb_epoch() {
         const uint32_t e = q_->efb_epoch();
         if (e == seen_efb_epoch_) return;
@@ -477,7 +503,6 @@ private:
         invalidate_maps();
     }
     void clear_memos() {
-        hash_memo_.clear();
         bump_snap_gen();
         invalidate_maps();
     }
@@ -546,13 +571,43 @@ private:
         cur_state_ = std::make_shared<GxRenderState>(st);
     }
 
+    // hash_bytes() of guest memory, remembered until the game says it wrote there
+    // (memory_written). A few places are looked at every time and everything now and then,
+    // in case something writes without saying so: "memory-v1" in the log counts those.
+    uint64_t content_hash(const uint8_t* ram, uint32_t a, uint32_t size) {
+        const uint64_t stamp = memory_stamp(a, size);
+        const uint64_t spots = hash_spots(ram + a, size);
+        const uint64_t key = ((uint64_t)a << 32) | size;
+        Content* c = hash_memo_.find(key);
+        const bool same = c && c->stamp == stamp && c->spots == spots;
+        if (same && !check_all_ && (int32_t)(snap_gen_ - c->due) < 0) {
+            g_hash_saved.fetch_add(size, std::memory_order_relaxed);
+            return c->hash;
+        }
+        const uint64_t hash = hash_bytes(ram + a, size);
+        g_hash_done.fetch_add(size, std::memory_order_relaxed);
+        if (c && c->stamp == stamp && c->hash != hash) {
+            const uint64_t n = g_hash_stale.fetch_add(1, std::memory_order_relaxed);
+            if (n < 8) log_printf("memory-v1: %08x + %#x changed without a word\n", a, size);
+        }
+        // Spread the complete looks over the frames.
+        const uint32_t due = snap_gen_ + 32 + (uint32_t)((key * 0x9E3779B97F4A7C15ull) >> 59);
+        if (c) {
+            *c = {hash, stamp, spots, due};
+        } else {
+            if (++contents_ > 8192) hash_memo_.clear(), contents_ = 1;
+            hash_memo_.emplace(key, {hash, stamp, spots, due});
+        }
+        return hash;
+    }
+
     // Whether the memory of an EFB copy still holds what it held at the copy. Hundreds of
     // draws sample the same copy (the shadows on the ground), so all of it is compared once
     // per frame, like textures, and the later draws look at a few places.
     bool copy_intact(KnownCopy& t, uint32_t a, const uint8_t* ram) {
         if (a > kRamLimit || t.ram_len > kRamLimit - a) return t.ram_fp == 0;
         if (t.checked == snap_gen_) return hash_spots(ram + a, t.ram_len) == t.ram_spots;
-        if (hash_bytes(ram + a, t.ram_len) != t.ram_fp) return false;
+        if (content_hash(ram, a, (uint32_t)t.ram_len) != t.ram_fp) return false;
         t.checked = snap_gen_;
         return true;
     }
@@ -582,6 +637,7 @@ private:
                 if (t.id == mr.efb && t.width == td.width && t.height == td.height) {
                     if (copy_intact(t, a, ram)) {
                         ev.efb_tex[m] = mr.efb;
+                        t.used = ++copy_clock_;
                         ev.snap[m].reset();
                         return;
                     }
@@ -621,6 +677,7 @@ private:
             if (t.width == td.width && t.height == td.height) {
                 if (copy_intact(t, a, ram)) {
                     ev.efb_tex[m] = (int32_t)t.id;
+                    t.used = ++copy_clock_;
                     store((int32_t)t.id, nullptr);
                     return;
                 }
@@ -634,7 +691,7 @@ private:
         store(-1, std::move(sn));
     }
 
-    // The EFB copies are at most 64 entries with unique destination addresses.
+    // The EFB copies are at most kKeptCopies entries with unique destination addresses.
     // Open-addressed index (slot holds index + 1) avoids a linear scan per map.
     int16_t efb_map_[128] = {};
     static size_t efb_slot(uint32_t addr) { return (size_t)(((addr >> 5) * 2654435761u) >> 25) & 127u; }
@@ -712,14 +769,7 @@ private:
                 return sc->snap;
         }
 
-        const uint64_t memo_key = ((uint64_t)a << 32) | (uint64_t)size;
-        uint64_t content;
-        if (const uint64_t* hit = hash_memo_.find(memo_key)) {
-            content = *hit;
-        } else {
-            content = hash_bytes(ram + a, size);
-            hash_memo_.emplace(memo_key, content);
-        }
+        const uint64_t content = content_hash(ram, a, (uint32_t)size);
 
         uint64_t key = 0xcbf29ce484222325ull;
         auto mix = [&](uint64_t v) { key = (key ^ v) * 0x100000001b3ull; };
@@ -771,6 +821,7 @@ private:
             clean_hidden_colours(snap->rgba.data(), d.width, d.height);
         if (d.format == 14 && d.width == 152 && d.height == 56 && snap->rgba.size() == 152u * 56 * 4)
             close_panel_joint(snap->rgba.data());
+        snap->replacement = find_replacement(d.format, d.width, d.height, ram + a, size, pal);
         cache_bytes_ += snap->rgba.size();
         cache_.emplace(key, snap);
         if (sc) {
@@ -796,10 +847,17 @@ private:
     bool cur_state_valid_ = false;
     std::vector<KnownCopy> efb_;
     int64_t next_copy_id_ = 1;
+    uint64_t copy_clock_ = 0;
     uint32_t tlut_serial_ = 0xFFFFFFFFu;
     std::vector<std::pair<uint32_t, uint64_t>> pal_hash_cache_;
     FlatMap<std::shared_ptr<const TexSnap>> cache_;
-    FlatMap<uint64_t> hash_memo_;
+    struct Content {
+        uint64_t hash = 0, stamp = 0, spots = 0;
+        uint32_t due = 0;  // the generation to look at everything again
+    };
+    FlatMap<Content> hash_memo_;
+    size_t contents_ = 0;
+    const bool check_all_ = std::getenv("FEPOR_CHECK_MEMORY") != nullptr;
     size_t cache_bytes_ = 0;
     std::shared_ptr<const TexSnap> white_;
 };
@@ -812,11 +870,27 @@ std::atomic<uint64_t> g_wait_ns{0};
 
 uint64_t frame_queue_wait_ns_and_reset() { return g_wait_ns.exchange(0, std::memory_order_relaxed); }
 
+void frame_queue_hash_stats_and_reset(uint64_t (&out)[3]) {
+    out[0] = g_hash_saved.exchange(0, std::memory_order_relaxed);
+    out[1] = g_hash_done.exchange(0, std::memory_order_relaxed);
+    out[2] = g_hash_stale.exchange(0, std::memory_order_relaxed);
+}
+
 uint64_t frame_queue_copy_fp_misses_and_reset() { return g_copy_fp_miss.exchange(0, std::memory_order_relaxed); }
 
-// Move the group to the ring, waiting while there is no room for all of it.
-void FrameQueue::publish(std::unique_lock<std::mutex>& lk) {
-    const auto room = [&] { return stopped_.load(std::memory_order_acquire) || count_ + grouped_ < kMaxPending; };
+// Before the first draw of a group: wait until there is room for a whole one.
+void FrameQueue::start_group() {
+    const size_t pending = in_ring_.load(std::memory_order_acquire);
+    dropping_ = false;
+    if (pending == 0 && tail_ >= 4 * kGroup) {
+        // The renderer keeps pace: reuse the entries still in the cache.
+        std::lock_guard<std::mutex> lk(mu_);
+        if (count_ == 0) head_ = tail_ = 0;
+        return;
+    }
+    if (pending + kGroup < kMaxPending) return;
+    std::unique_lock<std::mutex> lk(mu_);
+    const auto room = [&] { return stopped_.load(std::memory_order_acquire) || count_ + kGroup < kMaxPending; };
     if (!room()) {
         const uint64_t t0 = profile_ns();
         full_ = true;
@@ -824,9 +898,15 @@ void FrameQueue::publish(std::unique_lock<std::mutex>& lk) {
         full_ = false;
         g_wait_ns.fetch_add(profile_ns() - t0, std::memory_order_relaxed);
     }
-    if (!stopped_.load(std::memory_order_acquire)) {
-        if (count_ == 0) head_ = 0;  // reuse the entries still in the cache
-        for (size_t i = 0; i < grouped_; i++) ring_[(head_ + count_++) % kMaxPending] = std::move(group_[i]);
+    dropping_ = count_ + kGroup >= kMaxPending;
+}
+
+// Show the group to the renderer.
+void FrameQueue::publish() {
+    if (!dropping_) {
+        tail_ = (tail_ + grouped_) % kMaxPending;
+        count_ += grouped_;
+        in_ring_.store(count_, std::memory_order_release);
         enqueued_.store(enqueued_.load(std::memory_order_relaxed) + grouped_, std::memory_order_relaxed);
     }
     grouped_ = 0;
@@ -835,12 +915,21 @@ void FrameQueue::publish(std::unique_lock<std::mutex>& lk) {
 
 void FrameQueue::push(Event&& ev) {
     std::unique_lock<std::mutex> lk(mu_);
-    publish(lk);  // leaves room for one more
+    publish();
+    const auto room = [&] { return stopped_.load(std::memory_order_acquire) || count_ < kMaxPending; };
+    if (!room()) {
+        const uint64_t t0 = profile_ns();
+        full_ = true;
+        space_cv_.wait(lk, room);
+        full_ = false;
+        g_wait_ns.fetch_add(profile_ns() - t0, std::memory_order_relaxed);
+    }
     if (stopped_.load(std::memory_order_acquire)) return;
     if (ev.kind == EventKind::Present) ++queued_presents_;
-    if (count_ == 0) head_ = 0;
-    ring_[(head_ + count_) % kMaxPending] = std::move(ev);
+    ring_[tail_] = std::move(ev);
+    tail_ = (tail_ + 1) % kMaxPending;
     count_ += 1;
+    in_ring_.store(count_, std::memory_order_release);
     enqueued_.store(enqueued_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     if (sleeping_) {
         sleeping_ = false;
@@ -852,7 +941,7 @@ void FrameQueue::push(Event&& ev) {
 void FrameQueue::flush() {
     if (!grouped_) return;
     std::unique_lock<std::mutex> lk(mu_);
-    publish(lk);
+    publish();
     // Not worth waking for a few draws: more follow, and the renderer looks by itself every millisecond.
     if (sleeping_ && count_ >= 16) {
         sleeping_ = false;
@@ -862,8 +951,8 @@ void FrameQueue::flush() {
 }
 
 void FrameQueue::push_draw(std::vector<GxVertex>& verts) {
-    if (!verts.empty()) {  // the GPU transforms the others from their map packet
-        group_[grouped_].verts.swap(verts);
+    if (!verts.empty()) {  // the GPU transforms the others from their mesh
+        (dropping_ ? spill_ : ring_[(tail_ + grouped_) % kMaxPending]).verts.swap(verts);
         if (!spare_.empty()) {
             verts.swap(spare_.back());
             spare_.pop_back();
@@ -892,6 +981,7 @@ bool FrameQueue::take(std::vector<Event>& out) {
         count_ -= 1;
         n += 1;
     }
+    in_ring_.store(count_, std::memory_order_release);
     const bool full = full_;
     lk.unlock();
     if (full) space_cv_.notify_all();
@@ -903,6 +993,7 @@ void FrameQueue::recycle(std::vector<Event>& evs) {
     for (auto& e : evs) {
         for (auto& snap : e.snap) snap.reset();
         e.map.reset();
+        e.setup.reset();
         e.state.reset();
         e.shot.reset();
     }

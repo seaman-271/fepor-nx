@@ -230,8 +230,15 @@ void Renderer::place_battle_quad(SpriteCell& cell, bool inCentredRun) {
 // bottom ends at the right. The background (drawn first) and the pieces of its
 // frame have fixed places; everything drawn inside one this frame (portrait,
 // name, text, arrow) moves with it.
-void Renderer::place_talk_quad(SpriteCell& cell, const GxVertex* v, bool panelCandidate) {
+void Renderer::place_talk_quad(SpriteCell& cell, const GxVertex* v, const GxTextureDesc* tex, bool panelCandidate) {
     const GuestBox& box = cell.box;
+    // The big box with the large portraits: the only part of the display that is stretched.
+    // Its background comes in two halves; the ornaments at the sides keep their shape.
+    if (tex && panelCandidate && near(box.top, 296, 1.5f)) {
+        if (near(box.bottom, kGuestHeight, 1.5f)) cell.fill = SpriteCell::Fill::Width;
+        else if (near(box.bottom, 436, 1.5f)) cell.fill = SpriteCell::Fill::Apart;
+        if (cell.fill != SpriteCell::Fill::None) return;
+    }
     const auto either = [](float x, float background, float frame) {
         return near(x, background, 1.5f) || near(x, frame, 1.5f);
     };
@@ -375,6 +382,14 @@ void Renderer::sharpen_quad(DrawCall& d, SpriteBatch& batch, const GxVertex* v, 
     batch.align = false;
     if (kind == SpriteKind::Other) {
         batch.allKnown = false;
+        // The moving parts of a large portrait, see below. Behind a list it is
+        // translucent and nothing may be drawn twice. Its base takes a pixel on
+        // the edge for the part above; moved down a little, so does the tile.
+        if (count == 4 && rect.measured && rect.small_tile(tex, batch.hints.wide)) {
+            batch.grow = v->col[0][3] >= 1.f;
+            batch.lower = !batch.grow;
+            ++grownTiles_;
+        }
         return;
     }
     batch.anyKnown = true;
@@ -418,8 +433,8 @@ void Renderer::prepare_quad(DrawCall& d, SpriteBatch& batch, size_t first, int c
     cell.fit(v, d.st, batch.tex, batch.battle, count);
     if (batch.battle && cell.hasBox) place_battle_quad(cell, batch.hasRuns && batch.inCentredRun[first / 4]);
     if (batch.talk && (cell.hasBox || guest_box(v, d.st, count, cell.box))) {
-        place_talk_quad(cell, v, batch.talkPanel);
-        if (batch.windows && cell.shift == 0) place_window_quad(cell, v, batch.tex);
+        place_talk_quad(cell, v, batch.tex, batch.talkPanel);
+        if (batch.windows && cell.shift == 0 && cell.fill == SpriteCell::Fill::None) place_window_quad(cell, v, batch.tex);
     }
     if (batch.base && count != 6 && guest_box(v, d.st, count, cell.box)) place_base_quad(d, batch, v);
     // The picture of a place in a cutscene. It is wider than the 4:3 screen and slides past it: enlarge it to 16:9.
@@ -432,7 +447,7 @@ void Renderer::prepare_quad(DrawCall& d, SpriteBatch& batch, size_t first, int c
     if (batch.placeName && count == 4 && (scene_.windowCount || is_texture(*batch.tex, kGxCmpr, 32, 40)) &&
         guest_box(v, d.st, count, cell.box))
         place_window_quad(cell, v, batch.tex);
-    batch.grow = false;
+    batch.grow = batch.lower = false;
     if (batch.sharpen) sharpen_quad(d, batch, v, count);
     if (batch.filler) batch.align = count == 4 && batch.rect.align_filler(v, *batch.tex, grid(), cell.shift, d.st);
     if (cell.clampUv) ++scene_.clampedCells;
@@ -462,13 +477,15 @@ void Renderer::write_vertex(const DrawCall& d, const SpriteBatch& batch, const G
         pos[0] += v.pos[0] == rect.edge[0] ? -x : x;
         pos[1] += v.pos[1] == rect.edge[1] ? y : -y;
     }
+    if (batch.lower) pos[1] -= 2.f * pos[3] * (kGuestHeight / grid().h) / (16.f * viewport[3]);
     if (cell.shift != 0) pos[0] += 2.f * cell.shift * pos[3] / viewport[2];
     if (cell.fill != SpriteCell::Fill::None) {
         const float x = viewport[0] + (.5f + .5f * pos[0] / pos[3]) * viewport[2] - kGuestCentre;
         const float y = viewport[1] + (.5f - .5f * pos[1] / pos[3]) * viewport[3] - kGuestHeight * .5f;
         constexpr float kMore = kGuestWidth / kNarrowWidth - 1.f;
         const bool bar = cell.fill >= SpriteCell::Fill::BarLeft;
-        if (!bar || std::abs(x) > kGuestCentre * .5f) pos[0] += 2.f * x * kMore * pos[3] / viewport[2];
+        if (cell.fill == SpriteCell::Fill::Apart) pos[0] += (x < 0 ? -2.f : 2.f) * kBoxApart * pos[3] / viewport[2];
+        else if (!bar || std::abs(x) > kGuestCentre * .5f) pos[0] += 2.f * x * kMore * pos[3] / viewport[2];
         else inner = true;
         if (cell.fill == SpriteCell::Fill::Picture) pos[1] -= 2.f * y * kMore * pos[3] / viewport[3];
     }

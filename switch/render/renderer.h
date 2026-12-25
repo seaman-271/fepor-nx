@@ -35,6 +35,7 @@
 #include "sprite_layout.h"
 #include "swap_drain.h"
 #include "tev_spec.h"
+#include "texture_pack.h"
 
 namespace fepor_nx {
 
@@ -63,7 +64,7 @@ constexpr uint32_t kVtxSize = 8u << 20;
 constexpr uint32_t kStagingOff = kVtxOff + kVtxSize;
 constexpr uint32_t kStagingSize = 16u << 20;  // a battle loads several 4 MB textures in one frame
 constexpr uint32_t kMapOff = kStagingOff + kStagingSize;
-constexpr uint32_t kMapSize = 2u << 20;
+constexpr uint32_t kMapSize = 4u << 20;
 constexpr uint32_t kDataSize = kMapOff + kMapSize;
 // GPU timestamp reports of a slot, 16 bytes each (value, timestamp). They have a
 // block of their own without CPU cache: deko3d cannot invalidate that.
@@ -74,7 +75,7 @@ constexpr uint32_t kMaxChunkStamps = 120;  // pairs of reports
 
 constexpr uint32_t kImgMemSize = 512u << 20;  // decoded game textures
 constexpr uint32_t kMiscSize = 1u << 20;
-constexpr uint32_t kCodeMemSize = 6u << 20;  // every shader twice: without and with fog
+constexpr uint32_t kCodeMemSize = 24u << 20;  // every shader twice: without and with fog
 
 // ---- Image and sampler descriptors, in the misc block
 constexpr uint32_t kMaxImageDescs = 4096;
@@ -236,6 +237,7 @@ private:
         // Bytes used in each region this frame, and how many of them have left
         // the CPU cache (lists are submitted in chunks).
         uint32_t uboUsed = 0, vtxUsed = 0, stagingUsed = 0;
+        std::vector<DkMemBlock> largeUploads;  // replacement textures that did not fit into the staging memory
         uint32_t uboFlushed = 0, vtxFlushed = 0, stagingFlushed = 0, mapFlushed = 0;
         // Map vertices stay from the frame before: the same bytes are not written again.
         uint32_t mapUsed = 0, mapValid = 0, dirtyMapEnd = 0;
@@ -246,6 +248,7 @@ private:
         // Uniform blocks that the next draw may use again.
         const uint8_t* prevMapUbo = nullptr;
         DkGpuAddr prevMapAddr = 0;
+        uint64_t prevSetup = 0;  // MapSetup::id of what is there
         bool hasVertexUbo = false;
         DkGpuAddr vertexUboAddr = 0;
         VertUbo vertexUbo{};
@@ -356,6 +359,8 @@ private:
     void reset_textures();
     uint32_t gpu_texture(const std::shared_ptr<const TexSnap>& snap, int plane, uint32_t levels = 1);
     uint32_t cached_texture(uint64_t uid);
+    uint32_t upload_replacement(const TexSnap& snap);
+    void show_replacements();
     void remember_texture(uint64_t uid, uint32_t desc);
     void write_texels(uint8_t* dst, const std::shared_ptr<const TexSnap>& snap, int plane);
     void upload_mipmaps(DkCmdBuf cb, const DkCopyBuf& src, const DkImageView& view, uint32_t w, uint32_t h,
@@ -391,7 +396,7 @@ private:
     void sharpen_quad(DrawCall& d, SpriteBatch& batch, const GxVertex* v, int count);
     void write_vertex(const DrawCall& d, const SpriteBatch& batch, const GxVertex& v, uint8_t* out) const;
     void place_battle_quad(SpriteCell& cell, bool inCentredRun);
-    void place_talk_quad(SpriteCell& cell, const GxVertex* v, bool panelCandidate);
+    void place_talk_quad(SpriteCell& cell, const GxVertex* v, const GxTextureDesc* tex, bool panelCandidate);
     void place_window_quad(SpriteCell& cell, const GxVertex* v, const GxTextureDesc* tex);
     void note_window(const GuestBox& box, const GxVertex* v, const GxTextureDesc& tex);
     float item_box_shift(const GuestBox& box, float shift) const;
@@ -537,10 +542,23 @@ private:
     uint64_t texUidKey_[256] = {};
     uint32_t texUidDesc_[256] = {};
     uint8_t descLevels_[kMaxImageDescs] = {};  // mip levels of a texture, 0 or 1 = none
+    static constexpr uint8_t kReplaced = 0x80;  // added to them: from the player's folder
+    // Textures shown in their original form until their replacement is there.
+    struct Waiting {
+        uint64_t uid;
+        int replacement;
+    };
+    std::vector<Waiting> waiting_;
+    uint32_t replacementsSeen_ = 0;      // TexturePack::changes()
+    bool moreWaiting_ = false;           // the last frame had no room for all of them
+    uint32_t replacedInFrame_ = 0;       // bytes
+    uint64_t replacedBytes_ = 0, replacedLimit_ = 0;
+    uint32_t framesSinceReset_ = 0;
     uint32_t nextDesc_ = kDescTexBase;
     uint32_t texImages_ = 0;
     bool needTexReset_ = false;
     int textureMode_ = 0;
+    bool precache_ = false;
     TextureRun texRun_;
     // Movie pictures (Y, U, V) are overwritten in place, one set per frame slot.
     struct MoviePlane {

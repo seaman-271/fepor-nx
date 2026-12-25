@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.3.0
+
+To update, build again with the web installer or the build script and replace `fepor-nx.nro`. Saves and
+settings stay.
+
+New:
+
+- Maniac, the hardest difficulty of the Japanese version, as a fourth choice when you start a new game.
+  Optional: it needs a Japanese disc image as well, because the USA disc has Easy's enemies in Maniac's
+  place. Enemies, reinforcements and experience are the Japanese version's. As in Ralf's Maniac v2.b codes,
+  fog of war is fixed, and berserkers, snipers and swordmasters don't get their +15 crit bonus on this
+  difficulty. A finished Maniac game counts as Difficult. The other three difficulties are unchanged.
+- Undub, also optional and from the Japanese disc: Japanese voices in the movies. The text stays English.
+- The web installer and the build scripts take the Japanese disc image and ask which of the two you want.
+  They put both in one small file, `japan.dat`, next to the port. The settings menu shows in the
+  System tab whether they're installed.
+- Every new game asks for random or fixed level-ups. The original only asks after you've finished the game
+  once.
+- The Extras menu is there from the start, with the sound room, the movies and the whole gallery. That
+  includes the pictures and trial maps that needed a GBA game and a link cable. Trial maps still need a
+  finished game.
+- `.rvz` disc images work everywhere: on the Switch, in the web installer and in the build scripts.
+  They're smaller, so they also copy faster.
+- The disc image can have any name. The port uses the USA disc it finds in `switch/fepor-nx`.
+- Custom textures can be `.dds` files of any size, with the names Dolphin gives them. Put them in
+  `switch/fepor-nx/textures`; subfolders are read too. Precache textures in the Game tab reads them all
+  into memory at the start.
+
+Faster:
+
+- Drawing takes a lot less CPU time, most of all on maps and in battles. Models that share their settings
+  are sent to the GPU together, more of them are transformed by the GPU, and textures that didn't change
+  aren't checked again.
+- The shaders for every model on the disc are built in now, so there's no short stop the first time one
+  shows up.
+
+Fixed:
+
+- More widescreen assets
+
+Known problems:
+
+- There can still be a short hitch when a battle starts
+- I haven't played the whole game on a Switch
+
 ## 1.2.0
 
 To update, build again with the web installer or the build script and replace `fepor-nx.nro`. Saves and

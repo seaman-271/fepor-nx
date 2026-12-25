@@ -191,7 +191,7 @@ DkShader const* Renderer::spec_shader(const Event& ev) {
 
 // rigid5.vert: five texture coordinate sets, one matrix, no light falloff.
 static bool uses_rigid_shader(const fepor::rt::MapUniform& u) {
-    return u.nm[1][3] == 5.f && u.nm[2][3] > 0.f && u.flags[3] <= 2.f;
+    return u.nm[0][3] > 0.f && u.nm[1][3] == 5.f && u.nm[2][3] > 0.f && u.flags[3] <= 2.f;
 }
 
 // affine*.frag leave out the division by Q. It is 1 for identity rows and
@@ -206,8 +206,8 @@ static bool uses_affine_shader(const fepor::rt::MapUniform& u, uint32_t stages) 
 void Renderer::bind_shaders(Slot& s, const DrawCall& d) {
     const uint32_t kind = d.traits.shaderKind, tevKind = d.traits.tevKind;
     const unsigned fog = d.fogged();
-    const bool rigid = d.direct && d.map && uses_rigid_shader(d.map->u);
-    const bool affine = d.direct && tevKind != kTev3b && d.map && uses_affine_shader(d.map->u, d.traits.stages);
+    const bool rigid = d.direct && d.map && uses_rigid_shader(d.setup->u);
+    const bool affine = d.direct && tevKind != kTev3b && d.map && uses_affine_shader(d.setup->u, d.traits.stages);
     stats_.rigidDraws += rigid;
     stats_.affineDraws += affine;
 

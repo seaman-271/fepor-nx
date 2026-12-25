@@ -5,13 +5,19 @@ FEPoR-Switch is licensed under GPL-2.0-or-later (see [LICENSE](LICENSE)). It bui
 - **[fepor-recomp](https://github.com/haegemonia76/fepor-recomp)** (GPL-2.0-or-later, commit
   `a95fa20f4b5bc9f940b438731de314ff0563d3cd`, version 0.3.5), by haegemonia76 and contributors. It
   generates the C++ from your disc, and the runtime follows its design. Files that come from it:
-  - `switch/include/fepor/ppc.h`, `switch/include/fepor/dispatch.h` and
-    `switch/third_party/fepor/guest_shim.cpp`
+  - `switch/include/fepor/ppc.h` and `switch/include/fepor/dispatch.h`
   - `switch/third_party/fepor/fp.cpp` (`fres`/`frsqrte`, from Dolphin's `Common/FloatUtils.cpp`,
     Copyright 2018 Dolphin Emulator Project, GPL-2.0-or-later)
   - `switch/runtime/src/interp.cpp` spells the instructions the way its `ins.rs` does
-- **16:9 Gecko code** for `GFEE01` (`tools/gecko_wide.py`): a community code; its author is not known
-  to this project. Please open an issue if it is yours, to be credited or to have it removed.
+- **Codes by Ralf**, from [their thread on the GC-Forever forums](https://www.gc-forever.com/forums/viewtopic.php?t=2203):
+  - Maniac difficulty: "Replace Hard Difficulty With Maniac Difficulty v2.b" for the European version. This
+    port has the same changes, moved to the USA version and to a fourth choice in the menu
+    (`switch/runtime/src/difficulty.cpp`).
+  - 16:9 (`tools/gecko_wide.py`): the list for the USA version came to this project without a name on it.
+    It has the same structure as Ralf's "16:9 Aspect Ratio v3 (Widescreen)", so it is very likely theirs.
+- **Zstandard and .rvz**: the readers here were written for this project from
+  [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878) and
+  [Dolphin's description of the format](https://github.com/dolphin-emu/dolphin/blob/master/docs/WiaAndRvz.md).
 - **Noto Sans Medium** (Copyright 2022 The Noto Project Authors, SIL Open Font License 1.1,
   see `switch/render/menu_font-OFL.txt`): baked into `switch/render/menu_font.h` for the settings menu.
 - **SMAA** (Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez): the

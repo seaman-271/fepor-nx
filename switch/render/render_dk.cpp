@@ -45,7 +45,17 @@ bool Renderer::begin_frame() {
         menu_state().loaded = 0;
         needTexReset_ = true;
     }
+    const bool precache = textureMode_ == 1 && menu_state().precache.load();
+    if (precache_ != precache) {
+        precache_ = precache;
+        texture_pack().precache(precache);
+    }
     if (needTexReset_) reset_textures();
+    ++framesSinceReset_;
+    replacedInFrame_ = 0;
+    for (DkMemBlock& block : s.largeUploads) destroy_block(block);
+    s.largeUploads.clear();
+    if (!waiting_.empty()) show_replacements();
     planeMask_ = 0;
     read_gpu_timing(s);
 

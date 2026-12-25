@@ -82,6 +82,10 @@ void Renderer::poll_stats(bool force) {
         queue_ ? queue_->pending() : (size_t)0, (ull)byKind[kFast], (ull)byKind[kOneStage], (ull)byKind[kShadow],
         (ull)byKind[kGeneric], (ull)tevDraws, (ull)fepor::rt::frame_queue_copy_fp_misses_and_reset(),
         (ull)stats_.specDraws, (ull)stats_.specMisses);
+    uint64_t looked[3];
+    fepor::rt::frame_queue_hash_stats_and_reset(looked);
+    log_printf("memory-v1: %llu MB of textures unchanged, %llu MB looked at, %llu changed without a word\n",
+               (ull)(looked[0] >> 20), (ull)(looked[1] >> 20), (ull)looked[2]);
     log_timing(ns);
     log_draw_paths();
     log_gpu_timing();

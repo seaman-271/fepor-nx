@@ -5,13 +5,16 @@
 // (matrices, lighting, texgen) and raises draw/copy/token/finish events with a
 // render-state snapshot. Texture decode and TEV evaluation are in render.cpp
 // (the software renderer sink used by the PC harness).
+#include "fepor/port_hooks.h"
 #include "fepor/rt.h"
 #include "fepor/state_io.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <utility>
@@ -240,6 +243,8 @@ struct Xf {
     void write(size_t addr, uint32_t value) {
         // Do not invalidate cached setup for a redundant register upload.
         if (addr >= 0x1000 && addr < 0x1060 && regs[addr - 0x1000] == value) return;
+        // Models load the same matrices before each of their pieces.
+        if (addr < 0x1000 && mem[addr] == value) return;
         if (addr < 0x500) mat_version++;
         // Vertex decode setup only reads XF control registers (0x1000+), projection
         // regs there, and light data at 0x600..0x6FF. Matrix writes (the common
@@ -1444,10 +1449,12 @@ constexpr MapFormat mapFormats[] = {{},
                                     {0x7e00, 3, 0x5cf764c7, 1}};
 
 // What map.vert can read: 16-bit indices to s16 positions, s8 or s16 normals,
-// RGBA8 colours and up to two sets of s16 texture coordinates. Every model on
+// RGBA8 colours and up to two sets of s16 texture coordinates; or float positions
+// with s8 normals, one matrix and up to one set of coordinates. Every model on
 // the disc is made of these parts, in many combinations.
 struct MapShape {
     bool ok = false, indexed = false, color = false, wide = false;  // wide: s16 normals
+    bool real = false;  // float positions: characters in battles, moved by the CPU
     uint8_t uvs = 0;
 };
 
@@ -1457,7 +1464,9 @@ constexpr MapShape map_shape(const VertexFormat& f) {
     s.color = f.color[0] != Form::None;
     s.wide = f.normal_fmt == Comp::I16;
     s.uvs = f.tex[1] != Form::None ? 2 : f.tex[0] != Form::None ? 1 : 0;
-    if (f.pos != Form::Index16 || !f.pos_xyz || f.pos_fmt != Comp::I16) return s;
+    if (f.pos != Form::Index16 || !f.pos_xyz || (f.pos_fmt != Comp::I16 && f.pos_fmt != Comp::F32)) return s;
+    s.real = f.pos_fmt == Comp::F32;
+    if (s.real && (s.indexed || s.wide || s.uvs > 1)) return s;  // no room in the packet
     if (f.normal != Form::Index16 || f.normal_nbt || (!s.wide && f.normal_fmt != Comp::I8)) return s;
     // Byte 9 of a vertex selects the matrix; wide normals need it themselves.
     if (s.wide && s.indexed) return s;
@@ -1990,61 +1999,84 @@ struct Gx::Impl {
     std::vector<uint8_t> buf;
     std::vector<GxVertex> verts;  // reused vertex buffer (keeps its capacity)
     GxDrawCall draw;              // reused draw call (state + vertex buffer)
-    // Worker-owned packet ring. An in-flight event keeps its own reference.
-    std::shared_ptr<MapPacket> packetPool[8192];  // twice the event queue
-    unsigned nextPacket = 0;
-    // The queue usually holds a few dozen draws, and walking all 8192 slots (24 MB)
-    // would make every packet a write to cold memory. Start over as soon as the first
-    // slots are free again; probe other groups only when the renderer is far behind.
-    static constexpr unsigned kHotPackets = 256;
-    std::shared_ptr<MapPacket>* free_packet() {
-        auto idle = [&](unsigned i) { return !packetPool[i] || packetPool[i].use_count() == 1; };
-        if (nextPacket >= kHotPackets && idle(0) && idle(kHotPackets / 2)) nextPacket = 0;
-        for (unsigned i = 0; i < 8192 / kHotPackets; ++i, nextPacket += kHotPackets) {
-            auto& slot = packetPool[nextPacket & 8191];
-            if (!idle(nextPacket & 8191)) continue;
-            std::atomic_thread_fence(std::memory_order_acquire);  // the renderer's last reads are done
-            if (!slot) slot = std::make_shared<MapPacket>();
-            nextPacket = (nextPacket + 1) & 8191;
-            return &slot;
+    // Worker-owned rings. An event in flight keeps its own reference.
+    // The queue usually holds a few dozen draws, and walking all the slots (24 MB of
+    // vertices) would make every draw a write to cold memory. Start over as soon as the
+    // first slots are free again; probe other groups only when the renderer is far behind.
+    template <class T>
+    struct Ring {
+        static constexpr unsigned kSlots = 8192, kHot = 256;  // twice the event queue
+        std::shared_ptr<T> slots[kSlots];
+        unsigned next = 0;
+        template <class Make>
+        std::shared_ptr<T> take(Make&& make) {
+            const auto idle = [&](unsigned i) { return !slots[i] || slots[i].use_count() == 1; };
+            if (next >= kHot && idle(0) && idle(kHot / 2)) next = 0;
+            for (unsigned i = 0; i < kSlots / kHot; ++i, next += kHot) {
+                next &= kSlots - 1;
+                if (!idle(next)) continue;
+                std::atomic_thread_fence(std::memory_order_acquire);  // the renderer's last reads are done
+                auto& slot = slots[next++];
+                if (!slot) slot = make();
+                return slot;
+            }
+            return make();
         }
-        return nullptr;
+    };
+    Ring<MapMesh> meshRing;
+    Ring<MapSetup> setupRing;
+
+    // Matrices map.vert has room for: for indexed transforms, tex[1..4] can hold two extra
+    // pairs of position and normal matrices, less with more texgens.
+    unsigned max_matrices() const {
+        const unsigned gens = draw.state.nuv;
+        return gens <= 1 ? 3 : gens <= 3 ? 2 : 1;
     }
 
-    // Pack one draw for map.vert. False when the shader cannot draw it.
-    template <bool indexed, bool color, bool wide, unsigned uvs>
-    bool mapDraw(const VertexFormat& real, const DrawPlan& plan, const uint8_t* ram, const uint8_t* indices,
-                 size_t count) {
-        constexpr size_t size = (indexed ? 1 : 0) + 4 + (color ? 2 : 0) + 2 * uvs;
+    // Whether map.vert can draw this with the current state, apart from the vertices.
+    bool fits(const MapShape& shape, const DrawPlan& plan) const {
         const unsigned gens = draw.state.nuv;
-        if (!count || count > MapPacket::limit || !ram || !dec.perspective || dec.num_tex < gens || gens > 5)
-            return false;
+        if (!dec.perspective || dec.num_tex < gens || gens > 6) return false;
         // A one-stage draw can pick any of the first three coordinate sets.
         if (gens > 3 && draw.state.num_tev_stages < 2) return false;
         if (dec.num_chan > 1 && !plan.ch_const[1]) return false;
         for (unsigned i = 0; i < gens; ++i) {
             const unsigned row = plan.tg[i].row;
-            if (plan.tg[i].mtx_idx || row > 4 + uvs || row == 3 || row == 4) return false;
+            if (plan.tg[i].mtx_idx || row > 4u + shape.uvs || row == 3 || row == 4) return false;
         }
         if (dec.chans[0].attenuated && dec.chans[0].n_lights > 2) return false;
-        auto* const free = free_packet();
-        if (!free) return false;
-        const auto& slot = *free;
-        auto& p = *slot;
-        p.count = (uint32_t)count;
-        // For indexed transforms, tex[1..4] can hold two extra pairs of position and
-        // normal matrices, less with more texgens. Byte 9 selects the pair per vertex.
-        const unsigned maxIds = gens <= 1 ? 3 : gens <= 3 ? 2 : 1;
-        unsigned ids[3] = {unsigned(cp.mat_idx_a & 63), 0, 0};
-        unsigned used = indexed ? 0 : 1;
-        // Local copies; the stores into the packet may alias cp.
+        // The sixth coordinate set uses the slots of lights 4-7.
+        return gens <= 5 || !(dec.chans[0].attenuated || dec.chans[0].n_lights > 4);
+    }
+
+    // What pack() found out about the vertices.
+    struct Packed {
+        unsigned ids[3] = {}, used = 0;  // the matrices they choose, in the order of the pairs
+        // Where each array was read. The arrays: positions, normals, colours, coordinates 0 and 1.
+        struct Range {
+            uint32_t at = 0, size = 0;
+            bool operator==(const Range&) const = default;
+        } read[5];
+    };
+
+    // Pack the vertices of one draw for map.vert. False when the shader cannot draw them.
+    template <bool indexed, bool color, bool wide, unsigned uvs, bool real = false>
+    bool pack(const uint8_t* ram, const uint8_t* indices, size_t count, uint8_t (*to)[24], Packed& found) const {
+        constexpr size_t size = (indexed ? 1 : 0) + 4 + (color ? 2 : 0) + 2 * uvs;
+        const unsigned maxIds = max_matrices();
+        const bool farPair = maxIds < 3;  // byte 9 selects the pair per vertex: 0 and 1, or 0 and 2
+        unsigned ids[3] = {}, used = 0;
+        // Local copies; the stores into the mesh may alias cp.
         constexpr unsigned kArrays = 2 + (color ? 1 : 0) + uvs;
         constexpr unsigned kUv = color ? 3 : 2;
         uint64_t abase[kArrays], astride[kArrays];
+        uint32_t least[kArrays], most[kArrays];
         for (unsigned k = 0; k < kArrays; ++k) {
             const unsigned array = k < 2 ? k : color && k == 2 ? 2 : 4 + k - kUv;
             abase[k] = cp.array_base[array];
             astride[k] = cp.array_stride[array];
+            least[k] = 0xFFFF;
+            most[k] = 0;
         }
         // The attributes lie scattered in main memory. Work out where, some vertices at a
         // time, and ask for them, so that several fetches overlap; then put them together.
@@ -2061,22 +2093,35 @@ struct Gx::Impl {
                     while (id < used && ids[id] != mi) ++id;
                     if (id == maxIds) return false;
                     if (id == used) ids[used++] = mi;
-                    pair[i] = gens > 1 && id ? 2 : id;
+                    pair[i] = farPair && id ? 2 : id;
                 }
                 for (unsigned k = 0; k < kArrays; ++k) {
-                    const uint64_t a = abase[k] + uint64_t(load_be16(indices + (indexed ? 1 : 0) + 2 * k)) * astride[k];
+                    const uint32_t index = load_be16(indices + (indexed ? 1 : 0) + 2 * k);
+                    least[k] = std::min(least[k], index);
+                    most[k] = std::max(most[k], index);
+                    const uint64_t a = abase[k] + index * astride[k];
                     at[i][k] = a;
                     last = std::max(last, a);
                     __builtin_prefetch(ram + (a & 0x01FFFFFFu));
                 }
             }
-            if (last + 8 > kRamLimit) return false;  // eight bytes are read below, whatever the size
+            if (last + 12 > kRamLimit) return false;  // eight or twelve bytes are read below, whatever the size
             for (size_t i = 0; i < n; ++i) {
                 const auto word = [&](unsigned k) {
                     uint64_t w;
                     std::memcpy(&w, ram + at[i][k], 8);
                     return w;
                 };
+                if constexpr (real) {
+                    // Bytes 0-11 position, 12-15 colour, 16-19 coordinates, 20-22 normal.
+                    uint32_t z;
+                    std::memcpy(&z, ram + at[i][0] + 8, 4);
+                    uint64_t out[3] = {word(0), z, (word(1) & 0xFFFFFFull) << 32};
+                    if constexpr (color) out[1] |= word(2) << 32;
+                    if constexpr (uvs == 1) out[2] |= word(kUv) & 0xFFFFFFFFull;
+                    std::memcpy(to[first + i], out, sizeof out);
+                    continue;
+                }
                 // Bytes 0-5 position, 6-8 normal (6-11 with 16-bit components), 9 matrix pair,
                 // 12-15 colour, 16-23 coordinates.
                 const uint64_t normal = word(1);
@@ -2086,10 +2131,217 @@ struct Gx::Impl {
                 if constexpr (color) out[1] |= word(2) << 32;
                 if constexpr (uvs == 1) out[2] = word(kUv) & 0xFFFFFFFFull;
                 if constexpr (uvs == 2) out[2] = (word(kUv) & 0xFFFFFFFFull) | word(kUv + 1) << 32;
-                std::memcpy(p.bytes[first + i], out, sizeof out);
+                std::memcpy(to[first + i], out, sizeof out);
             }
         }
-        auto& u = p.u;
+        std::copy(ids, ids + 3, found.ids);
+        found.used = used;
+        for (unsigned k = 0; k < kArrays; ++k)
+            found.read[k] = {uint32_t(abase[k] + least[k] * astride[k]), uint32_t((most[k] - least[k]) * astride[k] + 12)};
+        return true;
+    }
+
+    bool pack(const MapShape& shape, const uint8_t* ram, const uint8_t* indices, size_t count, uint8_t (*to)[24],
+              Packed& found) const {
+        if (shape.real) {
+            if (shape.color)
+                return shape.uvs ? pack<false, true, false, 1, true>(ram, indices, count, to, found)
+                                 : pack<false, true, false, 0, true>(ram, indices, count, to, found);
+            return shape.uvs ? pack<false, false, false, 1, true>(ram, indices, count, to, found)
+                             : pack<false, false, false, 0, true>(ram, indices, count, to, found);
+        }
+        const auto with_uvs = [&]<bool indexed, bool color, bool wide>() {
+            if (shape.uvs == 2) return pack<indexed, color, wide, 2>(ram, indices, count, to, found);
+            if (shape.uvs == 1) return pack<indexed, color, wide, 1>(ram, indices, count, to, found);
+            return pack<indexed, color, wide, 0>(ram, indices, count, to, found);
+        };
+        const auto with_color = [&]<bool indexed, bool wide>() {
+            return shape.color ? with_uvs.template operator()<indexed, true, wide>()
+                               : with_uvs.template operator()<indexed, false, wide>();
+        };
+        if (shape.indexed) return with_color.template operator()<true, false>();
+        return shape.wide ? with_color.template operator()<false, true>()
+                          : with_color.template operator()<false, false>();
+    }
+
+    // Packed vertices of the models drawn before. A model is a display list that stays in
+    // memory, and most of them never change. The game announces what it writes, as it must
+    // for the Wii's GPU (memory_written); the numbers of those announcements tell whether
+    // the list and the arrays it points to are still the same. Everything is packed again
+    // and compared now and then, in case something writes without saying so: "mesh-v1".
+    struct MeshEntry {
+        struct Key {
+            uint32_t at = 0xFFFFFFFFu, avail = 0, start = 0;  // the command, the rest of its list, its first bytes
+            uint32_t lo = 0, hi = 0, a = 0, b = 0, c = 0, most = 0;
+            uint32_t base[5] = {}, stride[5] = {};
+            bool operator==(const Key&) const = default;
+        } key;
+        std::shared_ptr<MapMesh> mesh;  // null: seen, but not kept (yet)
+        uint64_t blocks = 0, pages = 0;       // stamps of the list and the arrays
+        Packed::Range list, read[5];
+        unsigned ids[3] = {}, used = 0;
+        uint32_t groups = 0, original = 0, consumed = 0;  // see DrawBatch
+        uint32_t seen = 0, due = 0;                       // frames
+        bool ranges = false;                              // `list` and `read` are valid
+
+        uint64_t stamp(uint64_t (*of)(uint32_t, uint32_t)) const {
+            uint64_t sum = of(list.at, list.size);
+            for (const auto& r : read)
+                if (r.size) sum += of(r.at, r.size);
+            return sum;
+        }
+    };
+    struct Meshes {
+        static constexpr size_t kEntries = 16384, kProbes = 4, kMostBytes = 24u << 20;
+        std::vector<MeshEntry> entries = std::vector<MeshEntry>(kEntries);
+        size_t bytes = 0;
+        uint32_t frame = 0;
+        const bool checkAll = std::getenv("FEPOR_CHECK_MEMORY") != nullptr;
+        uint64_t hits = 0, kept = 0, packed = 0, looked = 0, silent = 0;
+
+        void clear() {
+            for (auto& e : entries) e = MeshEntry{};
+            bytes = 0;
+        }
+        void next_frame() {
+            if (bytes > kMostBytes) clear();
+            if (++frame % 120 || !(hits + packed)) return;
+            log_printf("mesh-v1: %llu draws known, %llu packed, %llu new, %llu looked at again, "
+                       "%llu changed without a word, %zu KB kept\n",
+                       (unsigned long long)hits, (unsigned long long)packed, (unsigned long long)kept,
+                       (unsigned long long)looked, (unsigned long long)silent, bytes >> 10);
+            hits = packed = kept = looked = 0;
+        }
+        void drop(MeshEntry& e) {
+            if (e.mesh) bytes -= e.mesh->count * 24;
+            e.mesh.reset();
+        }
+        // The entry of a draw, a new one if there is none.
+        MeshEntry* find(const FmtEntry& fc, const Cp& cp, unsigned most, uint32_t at, size_t avail, const uint8_t* d) {
+            typename MeshEntry::Key key;
+            key.at = at;
+            key.avail = uint32_t(avail);
+            key.start = uint32_t(d[0]) << 16 | be16(d + 1);
+            key.lo = fc.lo, key.hi = fc.hi, key.a = fc.a, key.b = fc.b, key.c = fc.c;
+            key.most = most;
+            const auto array = [&](unsigned k, unsigned n) {
+                key.base[k] = cp.array_base[n];
+                key.stride[k] = cp.array_stride[n];
+            };
+            array(0, 0), array(1, 1);
+            if (fc.shape.color) array(2, 2);
+            for (unsigned i = 0; i < fc.shape.uvs; ++i) array(3 + i, 4 + i);
+            uint64_t h = (uint64_t(at) << 32 | key.base[0]) * 0x9E3779B97F4A7C15ull;
+            h = (h ^ h >> 32 ^ most) * 0x9E3779B97F4A7C15ull;
+            MeshEntry* worst = nullptr;
+            for (size_t i = 0; i < kProbes; ++i) {
+                MeshEntry& e = entries[((h >> 40) + i) % kEntries];
+                if (e.key == key) {
+                    e.seen = frame;
+                    return &e;
+                }
+                if (!worst || frame - e.seen > frame - worst->seen) worst = &e;
+            }
+            drop(*worst);
+            *worst = MeshEntry{};
+            worst->key = key;
+            worst->seen = frame;
+            return worst;
+        }
+        bool unchanged(MeshEntry& e) {
+            if (!e.mesh) return false;
+            const uint64_t blocks = e.stamp(fepor::memory_stamp_blocks);
+            if (blocks == e.blocks) return true;
+            if (e.stamp(fepor::memory_stamp) != e.pages) return false;
+            e.blocks = blocks;
+            return true;
+        }
+        // Spread the complete looks over the frames.
+        void look_later(MeshEntry& e) { e.due = frame + 32 + uint32_t((e.key.at * 2654435761u) >> 27); }
+    } meshes;
+
+    // Pack a draw and remember it, from the second time on: then it is known where its vertices are.
+    bool pack_draw(const FmtEntry& fc, const uint8_t* ram, const uint8_t* indices, size_t count, MeshEntry* known,
+                   size_t groups, size_t original, size_t consumed) {
+        if (!count || count > MapMesh::limit || !ram) return false;
+        // The stamps first, then the bytes: what is written meanwhile counts as a change later.
+        uint64_t blocks = 0, pages = 0;
+        const bool keep = known && known->ranges;
+        std::shared_ptr<MapMesh> mesh;
+        if (keep) {
+            blocks = known->stamp(fepor::memory_stamp_blocks);
+            pages = known->stamp(fepor::memory_stamp);
+            // Characters in battle move every second picture: the memory of the last pose will do.
+            if (known->mesh && known->mesh.use_count() == 1 && known->mesh->count == count) {
+                std::atomic_thread_fence(std::memory_order_acquire);  // the renderer's last reads are done
+                mesh = known->mesh;
+                mesh->id = 0;
+            } else {
+                mesh = std::make_shared<MapMesh>(count);
+            }
+            meshes.drop(*known);
+        } else {
+            mesh = meshRing.take([] { return std::make_shared<MapMesh>(MapMesh::limit); });
+        }
+        Packed found;
+        if (!pack(fc.shape, ram, indices, count, mesh->bytes.get(), found)) return false;
+        mesh->count = uint32_t(count);
+        ++meshes.packed;
+        if (known) {
+            const typename Packed::Range list{known->key.at, uint32_t(consumed)};
+            if (keep && list == known->list && std::equal(found.read, found.read + 5, known->read)) {
+                static uint64_t next = 0;
+                mesh->id = ++next;
+                known->mesh = mesh;
+                known->blocks = blocks;
+                known->pages = pages;
+                std::copy(found.ids, found.ids + 3, known->ids);
+                known->used = found.used;
+                known->groups = uint32_t(groups);
+                known->original = uint32_t(original);
+                known->consumed = uint32_t(consumed);
+                meshes.look_later(*known);
+                meshes.bytes += count * 24;
+                ++meshes.kept;
+            } else {
+                known->list = list;
+                std::copy(found.read, found.read + 5, known->read);
+                known->ranges = true;
+            }
+        }
+        set_up(fc, found.ids, found.used);
+        draw.map = mesh;
+        draw.vertices.clear();
+        return true;
+    }
+
+    // Everything the contents of a MapSetup depend on.
+    struct SetupKey {
+        uint32_t xf = 0, matrices = 0, mat_a = 0, mat_b = 0, lo = 0, hi = 0, a = 0, b = 0, c = 0, gens = 0, used = 0;
+        unsigned ids[3] = {};
+        bool operator==(const SetupKey&) const = default;
+    } setupKey;
+    std::shared_ptr<const MapSetup> setup;  // the last one
+
+    // The matrices, lights and coordinate generators for map.vert.
+    void set_up(const FmtEntry& fc, const unsigned (&matrices)[3], unsigned used) {
+        const MapShape& shape = fc.shape;
+        const DrawPlan& plan = fc.plan;
+        const unsigned gens = draw.state.nuv;
+        unsigned ids[3] = {unsigned(cp.mat_idx_a & 63), 0, 0};
+        if (shape.indexed) std::copy(matrices, matrices + 3, ids);
+        else used = 1;
+        const SetupKey key{xf.version, xf.mat_version, cp.mat_idx_a, cp.mat_idx_b, fc.lo, fc.hi, fc.a, fc.b, fc.c,
+                           gens,       used,           {ids[0], ids[1], ids[2]}};
+        if (setup && key == setupKey) {
+            draw.setup = setup;
+            return;
+        }
+        setup.reset();
+        const auto next = setupRing.take([] { return std::make_shared<MapSetup>(); });
+        static uint64_t last = 0;
+        next->id = ++last;
+        auto& u = next->u;
         for (unsigned j = 0; j < used; ++j) {
             const unsigned slotId = gens > 1 && j ? 2 : j;
             auto* pm = j ? u.tex[2 * slotId - 1] : u.pm;
@@ -2100,10 +2352,10 @@ struct Gx::Impl {
             for (int i = 0; i < 3; i++) std::memcpy(nm[i], rows[i], 12);
         }
         // Normal transforms use xyz only.
-        u.nm[0][3] = comp_scale(real.pos_shift);  // the draw's own scales, see near()
+        u.nm[0][3] = shape.real ? 0.f : comp_scale(fc.f.pos_shift);  // the draw's own scales, see near(); 0: floats
         u.nm[1][3] = float(gens);
         // Negative UV scale selects signed 16-bit normals in map.vert.
-        u.nm[2][3] = (wide ? -1.f : 1.f) * comp_scale(real.tex_shift[0]);
+        u.nm[2][3] = (shape.wide ? -1.f : 1.f) * comp_scale(fc.f.tex_shift[0]);
         std::memcpy(u.proj, dec.proj, sizeof u.proj);
         u.depth[0] = dec.zr;
         u.depth[1] = dec.zf;
@@ -2115,9 +2367,9 @@ struct Gx::Impl {
             u.amb[i] = ch.amb[i];
             u.second[i] = dec.num_chan > 1 ? dec.chans[1].mat[i] : 1.f;
         }
-        u.flags[0] = active && color && ch.vertex_colour;
-        u.flags[1] = active && color && ch.vertex_alpha;
-        u.flags[2] = active && color && ch.vertex_ambient;
+        u.flags[0] = active && shape.color && ch.vertex_colour;
+        u.flags[1] = active && shape.color && ch.vertex_alpha;
+        u.flags[2] = active && shape.color && ch.vertex_ambient;
         u.flags[3] = active && ch.lit ? (ch.diffuse_func ? 2.f : 1.f) : 0.f;
         u.depth[3] = float(ch.n_lights);
         for (size_t i = 0; i < ch.n_lights; i++) {
@@ -2136,32 +2388,16 @@ struct Gx::Impl {
         }
         for (unsigned i = 0; i < gens; i++) {
             const auto& t = plan.tg[i];
-            xf.pos_matrix(t.mtx_def & 63, u.tex[i]);
-            u.info[i][0] = float(t.row);
-            u.info[i][1] = float(t.ty);
-            u.info[i][2] = t.abc1;
-            u.info[i][3] = t.stq;
+            xf.pos_matrix(t.mtx_def & 63, i < 5 ? u.tex[i] : &u.lp[4]);
+            float* const info = i < 5 ? u.info[i] : u.lp[7];
+            info[0] = float(t.row);
+            info[1] = float(t.ty);
+            info[2] = t.abc1;
+            info[3] = t.stq;
         }
-        draw.map = slot;
-        draw.vertices.clear();
-        return true;
-    }
-
-    bool mapDraw(const MapShape& shape, const VertexFormat& f, const DrawPlan& plan, const uint8_t* ram,
-                 const uint8_t* indices, size_t count) {
-        if (!shape.ok) return false;
-        const auto with_uvs = [&]<bool indexed, bool color, bool wide>() {
-            if (shape.uvs == 2) return mapDraw<indexed, color, wide, 2>(f, plan, ram, indices, count);
-            if (shape.uvs == 1) return mapDraw<indexed, color, wide, 1>(f, plan, ram, indices, count);
-            return mapDraw<indexed, color, wide, 0>(f, plan, ram, indices, count);
-        };
-        const auto with_color = [&]<bool indexed, bool wide>() {
-            return shape.color ? with_uvs.template operator()<indexed, true, wide>()
-                               : with_uvs.template operator()<indexed, false, wide>();
-        };
-        if (shape.indexed) return with_color.template operator()<true, false>();
-        return shape.wide ? with_color.template operator()<false, true>()
-                          : with_color.template operator()<false, false>();
+        setupKey = key;
+        setup = next;
+        draw.setup = next;
     }
 
     FmtEntry fmt_cache[8];      // VAT format cache, keyed by the CP registers it reads
@@ -2215,6 +2451,7 @@ void bp_write(Gx::Impl& s, GxStats& stats, uint32_t reg, uint32_t value, const u
             c.alpha_update = ((r[kBlendMode] >> 4) & 1) != 0;
             c.z_update = ((r[kZMode] >> 4) & 1) != 0;
             c.pe_control = r[0x43];
+            if (c.to_xfb) s.meshes.next_frame();
             if (sink) sink->on_copy(c, ram, s.tluts);
             break;
         }
@@ -2248,18 +2485,32 @@ struct DrawBatch {
     // Bit i marks a copy of vertex i-1, within this draw only.
     uint64_t repeats = 0;
     size_t groups = 1, original = 0, vertices = 0, consumed = 0;
-    void collect(const uint8_t* d, size_t avail, size_t stride, GxPrim prim, size_t n) {
+    // Bit i: a vertex uses matrix i.
+    static uint64_t matrices(const uint8_t* v, size_t n, size_t stride) {
+        uint64_t seen = 0;
+        for (size_t i = 0; i < n; ++i) seen |= 1ull << (v[i * stride] & 63);
+        return seen;
+    }
+    // most: matrices map.vert has room for in one draw; 0 when the vertices do not choose any.
+    void collect(const uint8_t* d, size_t avail, size_t stride, GxPrim prim, size_t n, unsigned most) {
         vertices = original = n;
         consumed = 3 + n * stride;
         if (!stride || stride > 10 || n < 3 || n >= 62 || consumed > avail) return;
         const bool strip = prim == GxPrim::TriangleStrip;
         unsigned unit = prim == GxPrim::Triangles ? 3 : prim == GxPrim::Quads ? 4 : 0;
         if (!strip && (!unit || n % unit)) return;
+        uint64_t used = most ? matrices(d + 3, n, stride) : 0;
+        if (std::popcount(used) > int(most)) most = 0;  // for the CPU, whatever follows
         while (avail - consumed >= 3 && d[consumed] == d[0]) {
             const uint8_t* next = d + consumed;
             const size_t m = be16(next + 1);
             const size_t pad = strip ? 2 + (vertices & 1) : 0;
             if (m < 3 || (!strip && m % unit) || vertices + pad + m > 64 || 3 + m * stride > avail - consumed) break;
+            if (most) {
+                const uint64_t all = used | matrices(next + 3, m, stride);
+                if (std::popcount(all) > int(most)) break;
+                used = all;
+            }
             if (groups == 1) std::memcpy(bytes, d + 3, n * stride);
             if (strip) {
                 // Repeated endpoints create zero-area bridge triangles. Make
@@ -2279,6 +2530,29 @@ struct DrawBatch {
         }
     }
 };
+
+// Now and then: whether a model that nobody announced a change of really is what was packed.
+bool still_same(Gx::Impl& s, Gx::Impl::MeshEntry& known, const Gx::Impl::FmtEntry& fc, const uint8_t* d, size_t avail,
+                GxPrim prim, const uint8_t* ram) {
+    auto& meshes = s.meshes;
+    if (!meshes.checkAll && int32_t(meshes.frame - known.due) < 0) return true;
+    ++meshes.looked;
+    meshes.look_later(known);
+    DrawBatch batch;
+    const size_t count = be16(d + 1);
+    if (avail >= 3 + count * fc.size)
+        batch.collect(d, avail, fc.size, prim, count, fc.shape.indexed ? s.max_matrices() : 0);
+    uint8_t bytes[MapMesh::limit][24];
+    Gx::Impl::Packed found;
+    if (batch.vertices == known.mesh->count &&
+        s.pack(fc.shape, ram, batch.groups > 1 ? batch.bytes : d + 3, batch.vertices, bytes, found) &&
+        !std::memcmp(bytes, known.mesh->bytes.get(), batch.vertices * 24) && found.used == known.used &&
+        std::equal(found.ids, found.ids + 3, known.ids))
+        return true;
+    if (meshes.silent++ < 8) log_printf("mesh-v1: the model at %08x changed without a word\n", known.key.at);
+    meshes.drop(known);
+    return false;
+}
 
 // The grid of a map is thousands of short line strips, and every snowflake is a draw of one
 // point. Put neighbouring ones together, strips as separate lines, under the same rules as
@@ -2469,6 +2743,7 @@ ptrdiff_t exec(Gx::Impl& s, GxStats& stats, const uint8_t* d, size_t avail, cons
         if (valid) {
             GxDrawCall& draw = s.draw;
             draw.map.reset();
+            draw.setup.reset();
             draw.prim = prim;
             s.verts.swap(draw.vertices);
             if (!s.dec.valid || s.dec.xf_version != s.xf.version) update_decode_setup(s.xf, s.dec);
@@ -2486,9 +2761,28 @@ ptrdiff_t exec(Gx::Impl& s, GxStats& stats, const uint8_t* d, size_t avail, cons
                 draw.state.serial = draw.state_serial = ++s.state_serial;
                 s.state_dirty = false;
             }
-            DrawBatch batch;
             const bool batching = gpuMapEnabled.load(std::memory_order_relaxed);
-            if (batching) batch.collect(d, avail, size, prim, count);
+            const bool model = batching && fc.shape.ok && s.fits(fc.shape, fc.plan);
+            // Commands in main memory stay where they are: a model that did not change is
+            // already packed.
+            Gx::Impl::MeshEntry* const known =
+                model && count && prim != GxPrim::Points && prim != GxPrim::LineStrip && d >= ram && d < ram + kRamSize
+                    ? s.meshes.find(fc, s.cp, s.max_matrices(), uint32_t(d - ram), avail, d)
+                    : nullptr;
+            if (known && s.meshes.unchanged(*known) && still_same(s, *known, fc, d, avail, prim, ram)) {
+                ++s.meshes.hits;
+                draw.map = known->mesh;
+                draw.vertices.clear();
+                s.set_up(fc, known->ids, known->used);
+                stats.draws += known->groups;
+                stats.vertices += known->original;
+                draw.tlut_serial = s.tlut_serial;
+                if (sink) sink->on_draw(draw, ram, s.tluts);
+                s.verts.swap(draw.vertices);
+                return (ptrdiff_t)known->consumed;
+            }
+            DrawBatch batch;
+            if (batching) batch.collect(d, avail, size, prim, count, model && fc.shape.indexed ? s.max_matrices() : 0);
             bool merged = batch.groups > 1;
             size_t submitted = merged ? batch.vertices : count;
             const uint8_t* indices = merged ? batch.bytes : d + 3;
@@ -2509,7 +2803,8 @@ ptrdiff_t exec(Gx::Impl& s, GxStats& stats, const uint8_t* d, size_t avail, cons
                 decode_vertices<M>(path, fc.f, fc.layout, fc.plan, s.cp, s.xf, s.dec, ram, indices, submitted * size,
                                    submitted, size, draw.state.nuv, draw.vertices, batch.repeats);
             };
-            if (batching && s.mapDraw(fc.shape, fc.f, fc.plan, ram, indices, submitted)) {
+            if (model && s.pack_draw(fc, ram, indices, submitted, known, batch.groups, batch.original,
+                                     merged ? batch.consumed : need)) {
                 path = 31;  // distinct from the CPU decoders 3..18
             } else {
                 const bool common = fc.b == 0xc82412e7 && fc.c == 0x04824120;
@@ -2568,6 +2863,14 @@ Gx::~Gx() {
 
 void Gx::state(StateIo& io) {
     Impl& s = *impl_;
+    if (!io.saving()) {
+        // Everything remembered here was about the other memory and registers.
+        s.meshes.clear();
+        s.setup.reset();
+        s.xf.version++;
+        s.xf.mat_version++;
+        s.state_dirty = true;
+    }
     io(s.cp, s.xf.regs, s.bp, s.lost, s.zero_run);
     io.bytes(s.xf.mem.data(), s.xf.mem.size() * sizeof s.xf.mem[0]);
     io.list(s.buf, 1u << 20);

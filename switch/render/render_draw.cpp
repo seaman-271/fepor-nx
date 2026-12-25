@@ -87,8 +87,8 @@ bool Renderer::clip_scissor(DrawCall& d) const {
 // is outside the scissor.
 bool Renderer::upload_map_vertices(Slot& s, DrawCall& d) {
     ++stats_.mapDraws;
-    const uint8_t (*src)[kMapStride] = d.map->bytes;
-    uint8_t triangles[fepor::rt::MapPacket::limit * 6 / 4][kMapStride];
+    const uint8_t (*src)[kMapStride] = d.map->bytes.get();
+    uint8_t triangles[fepor::rt::MapMesh::limit * 6 / 4][kMapStride];
     if (d.ev.prim == GxPrim::Quads) {
         size_t to = 0;
         for (size_t quad = 0; quad + 3 < d.map->count; quad += 4)
@@ -110,7 +110,11 @@ bool Renderer::upload_map_vertices(Slot& s, DrawCall& d) {
     const uint32_t offset = s.mapUsed;
     uint8_t* dst = s.cpu + kMapOff + offset;
     d.vertexAddr = s.gpu + kMapOff + offset;
-    const bool same = offset + bytes <= s.mapValid && std::memcmp(dst, src, bytes) == 0;
+    // The slot's memory still has what the same draw of its last frame put here.
+    const MeshInfo* const last = mesh && s.meshNumber < s.meshCache.size() ? &s.meshCache[s.meshNumber] : nullptr;
+    const bool known_same = last && d.map->id && last->mesh == d.map->id && last->prim == d.ev.prim &&
+                            last->generation + 1 == s.meshGeneration && last->offset == offset && last->count == count;
+    const bool same = offset + bytes <= s.mapValid && (known_same || std::memcmp(dst, src, bytes) == 0);
     if (same) ++stats_.mapReused;
     else std::memcpy(dst, src, bytes);
     bool changed = !same, visible = true;
@@ -122,7 +126,7 @@ bool Renderer::upload_map_vertices(Slot& s, DrawCall& d) {
             same && info.generation + 1 == s.meshGeneration && info.offset == offset && info.count == count;
         if (!current) {
             uint16_t indices[MeshInfo::kMaxVertices];
-            info.build(src[0], count, indices);
+            info.build(src[0], count, indices, d.setup->u.nm[0][3] == 0.f);
             info.offset = offset;
             info.count = count;
             if (info.worth_indexing()) {
@@ -131,12 +135,14 @@ bool Renderer::upload_map_vertices(Slot& s, DrawCall& d) {
             }
         }
         info.generation = s.meshGeneration;
+        info.mesh = d.map->id;
+        info.prim = d.ev.prim;
         stats_.meshInput += count;
         // Only map and battle scenery. The layout checks need to see the
         // shadows and the draws that show an EFB copy.
         const uint32_t stages = d.traits.stages;
         const bool scenery = d.st.perspective && (stages >= 3 || (!d.traits.shadow && d.ev.efb_tex[0] < 0));
-        visible = !(scenery && info.outside(d.map->u, d.st.viewport, d.left, d.top, d.right, d.bottom));
+        visible = !(scenery && info.outside(d.setup->u, d.st.viewport, d.left, d.top, d.right, d.bottom));
         known = &info;
         if (!visible) {
             ++stats_.meshRejected;
@@ -210,7 +216,7 @@ bool Renderer::choose_texture(DrawCall& d, int map) {
     // filter); 3D and large pictures keep the game's.
     const bool onlyTexture = !(ev.used_tex & (ev.used_tex - 1));
     const bool uiSprite = d.flat() && d.traits.stages <= 2 && tex.width <= 512 && tex.height <= 256 && onlyTexture;
-    const bool area = d.areaFilter && !d.traits.shadow && (d.traits.usedMaps & (1u << map)) && tex.width && tex.height;
+    bool area = d.areaFilter && !d.traits.shadow && (d.traits.usedMaps & (1u << map)) && tex.width && tex.height;
     bool linear;
     if (d.sharp) linear = !d.portrait && (area || (d.text ? menu_state().text : menu_state().ui).load() == 2);
     else if (uiSprite) linear = menu_state().ui.load() != 1;
@@ -228,10 +234,17 @@ bool Renderer::choose_texture(DrawCall& d, int map) {
     const uint32_t levels = mipmaps ? mip_levels_for(tex) : 1;
     const uint32_t image = gpu_texture(ev.snap[map], movie ? map : -1, levels);
     uint32_t sampler = sampler_id(d.mirrorS ? 2 : tex.wrap_s, tex.wrap_t, linear);
-    if (levels > 1 && descLevels_[image] > 1) {
+    if (levels > 1 && descLevels_[image] > 1 && !(descLevels_[image] & kReplaced)) {
         const int anisotropy = menu_state().aniso.load(std::memory_order_relaxed);
         sampler = sampler_id(tex.wrap_s, tex.wrap_t, linear, tex.mip_mode, uint32_t(anisotropy));
         stats_.mipDraws++;
+    }
+    const uint8_t replaced = descLevels_[image];
+    if (replaced & kReplaced) {
+        // Of any size, so neither the game's filter nor the one for its texels fits.
+        const uint32_t anisotropy = d.flat() ? 0 : uint32_t(menu_state().aniso.load(std::memory_order_relaxed));
+        area = false;
+        sampler = sampler_id(d.mirrorS ? 2 : tex.wrap_s, tex.wrap_t, true, (replaced & ~kReplaced) > 1 ? 2 : 0, anisotropy);
     }
     d.handles[map] = dkMakeTextureHandle(image, sampler);
     scale[0] = tex.uv_s;
@@ -416,15 +429,16 @@ static VertUbo vertex_block(const DrawCall& d) {
 void Renderer::upload_vertex_ubo(Slot& s, DrawCall& d) {
     d.common = vertex_block(d);
     if (d.map) {
-        const auto& u = d.map->u;
+        const auto& u = d.setup->u;
         const bool same = s.prevMapUbo && !std::memcmp(s.prevMapUbo, &d.common, sizeof d.common) &&
-                          !std::memcmp(s.prevMapUbo + sizeof d.common, &u, sizeof u);
+                          (s.prevSetup == d.setup->id || !std::memcmp(s.prevMapUbo + sizeof d.common, &u, sizeof u));
         if (!same) {
             uint8_t* dst = alloc_ubo(sizeof(MapUbo), s.prevMapAddr);
             std::memcpy(dst, &d.common, sizeof d.common);
             std::memcpy(dst + sizeof d.common, &u, sizeof u);
             s.prevMapUbo = dst;
         }
+        s.prevSetup = d.setup->id;
         d.vertexUbo = s.prevMapAddr;
         return;
     }
