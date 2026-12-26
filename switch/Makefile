@@ -138,10 +138,10 @@ SHADER_HEADER := $(BUILD)/shaders_embedded.h
 SHADER_SRC  := $(wildcard $(SHADER_DIR)/*.frag) $(wildcard $(SHADER_DIR)/*.vert) \
                $(wildcard $(SHADER_DIR)/*.glsl) $(wildcard $(SHADER_DIR)/*.txt) ../tools/embed_shaders.py
 
-RUNTIME_MODULES := native clock trace machine boot rvz zstd forecast difficulty enemy_range state state_file interp jpeg abi sched intr hle hw gx tex tev_glsl di exi card si dsp ax ai
+RUNTIME_MODULES := native clock trace machine boot disc_copy rvz zstd forecast difficulty enemy_range state state_file interp jpeg abi sched intr hle hw gx tex tev_glsl di exi card si dsp ax ai
 GAME_RT_OBJ     := $(addprefix $(BUILD)/game/rt/,$(addsuffix .o,$(RUNTIME_MODULES)))
 GAME_RENDER_OBJ := $(addprefix $(BUILD)/game/render/,$(addsuffix .o, \
-                   render_dk render_setup render_shaders render_textures texture_pack render_draw render_sprites render_present render_effects render_shots smaa_tables \
+                   render_dk render_setup render_shaders render_textures texture_pack png_image button_pictures render_draw render_sprites render_present render_effects render_shots smaa_tables \
                    render_stats sprite_layout mesh_info image_pool frame_queue audio_out input menu save_cards state_slots disc_art forecast_panel side_border render_base in_between glow_run alpha_area saltynx))
 GAME_MAIN_OBJ   := $(BUILD)/game/runtime_main.o
 GAME_AOT_OBJ    := $(BUILD)/aot/fp.o
@@ -195,7 +195,7 @@ $(GAME_TARGET).elf: $(GAME_OBJS) $(DEKO_STAMP)
 	$(CXX) $(LDFLAGS) $(LTO_LINK) -Wl,--gc-sections -Wl,-Map,$(BUILD)/$(GAME_TARGET).map $(filter-out $(DEKO_STAMP),$^) $(LIBDIRS) $(LIBS) -o $@
 
 $(GAME_TARGET).nacp: Makefile | $(BUILD)
-	$(TOOLS)/nacptool --create "Fire Emblem: Path of Radiance" "FEPoR-Switch" "1.3.0" $@
+	$(TOOLS)/nacptool --create "Fire Emblem: Path of Radiance" "FEPoR-Switch" "1.4.0" $@
 
 $(GAME_TARGET).nro: $(GAME_TARGET).elf $(GAME_TARGET).nacp $(ICON) Makefile
 	$(TOOLS)/elf2nro $< $@ --nacp=$(GAME_TARGET).nacp --icon=$(ICON)

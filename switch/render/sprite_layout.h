@@ -18,9 +18,9 @@ constexpr float kNarrowWidth = kNarrowRight - kNarrowLeft;
 constexpr float kMoveLeft = -61.f, kMoveRight = 62.f;
 // The frame of the big dialogue box moves this far out when the box fills the width.
 constexpr float kBoxApart = 70.25f;
-// The HP bars of a fight on the map move down to the bottom edge, away from the
-// units: 138 lines of 720, a whole number of pixels at every resolution.
-constexpr float kFightBarDrop = 138.f * kGuestHeight / 720.f;
+// Upper edge of the HP bars of a fight on the map when they are at the bottom, away from
+// the units. Those the game puts above kFightBarsAbove stay at the top.
+constexpr float kFightBarTop = 278.f + 138.f * kGuestHeight / 720.f, kFightBarsAbove = 180.f;
 
 // GX texture formats.
 enum GxFormat : uint8_t {

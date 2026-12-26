@@ -6,6 +6,10 @@
 #include "fepor/tex.h"
 #include "render_dk.h"
 #include "renderer.h"
+#include "texture_pack.h"
+#include "sprite_layout.h"
+#include "draw_call.h"
+#include "button_pictures.h"
 
 namespace fepor_nx {
 
@@ -73,7 +77,7 @@ static bool fix_tile_height(DkImageLayoutMaker& maker, uint32_t rows) {
     return true;
 }
 
-// The snapshot as w * h RGBA8, with the movie filter and custom textures.
+// The snapshot as w * h RGBA8, with the movie filter.
 void Renderer::write_texels(uint8_t* dst, const std::shared_ptr<const TexSnap>& snap, int plane) {
     const size_t pixels = (size_t)snap->w * snap->h;
     if (snap->tiled_i8) {
@@ -91,7 +95,6 @@ void Renderer::write_texels(uint8_t* dst, const std::shared_ptr<const TexSnap>& 
         return;
     }
     std::memcpy(dst, snap->rgba.data(), pixels * 4);
-    if (textureMode_ && plane < 0 && snap->rgba.size() == pixels * 4) menu_texture(dst, snap->w, snap->h, textureMode_);
 }
 
 // Build the smaller levels with the 2D engine (box-filtered halving), each
@@ -120,22 +123,35 @@ void Renderer::upload_mipmaps(DkCmdBuf cb, const DkCopyBuf& src, const DkImageVi
     stats_.mipTextures++;
 }
 
+constexpr uint32_t kReplacedPerFrame = 8u << 20;  // leaves half of the staging memory to the game's own textures
+
 // The replacement of a texture, or 0 when the original has to do for now.
 uint32_t Renderer::upload_replacement(const TexSnap& snap) {
-    constexpr uint32_t kPerFrame = 8u << 20;  // leaves half of the staging memory to the game's own textures
     const std::shared_ptr<const PackImage> image = texture_pack().image(snap.replacement);
     if (!image) {
         if (!texture_pack().failed(snap.replacement)) waiting_.push_back({snap.uid, snap.replacement});
         return 0;
     }
-    uint32_t levels = uint32_t(image->levels.size());
-    uint32_t bytes = 0;
-    for (const PackImage::Level& level : image->levels) bytes += (uint32_t(level.bytes) + 63u) & ~63u;
-    if (replacedInFrame_ && replacedInFrame_ + bytes > kPerFrame) {
+    if (replacedInFrame_ && replacedInFrame_ + image->bytes > kReplacedPerFrame) {
         waiting_.push_back({snap.uid, snap.replacement});
         moreWaiting_ = true;
         return 0;
     }
+    const uint32_t id = upload_picture(*image, snap.w);
+    if (!id) return 0;
+    texture_pack().shown(snap.replacement);
+    const PackImage::Level& base = image->levels[0];
+    if (menu_state().loaded++ < 4)
+        log_printf("textures: %ux%u shown as %ux%u, %u levels\n", snap.w, snap.h, base.width, base.height,
+                   unsigned(image->levels.size()));
+    return id;
+}
+
+uint32_t Renderer::upload_picture(const PackImage& picture, uint32_t width) {
+    const PackImage* image = &picture;
+    uint32_t levels = uint32_t(image->levels.size());
+    uint32_t bytes = 0;
+    for (const PackImage::Level& level : image->levels) bytes += (uint32_t(level.bytes) + 63u) & ~63u;
     if (nextDesc_ >= kMaxImageDescs) return 0;
 
     const PackImage::Level& base = image->levels[0];
@@ -168,7 +184,7 @@ uint32_t Renderer::upload_replacement(const TexSnap& snap) {
     uint8_t* to;
     DkGpuAddr from;
     const uint32_t staging = (s.stagingUsed + 63u) & ~63u;
-    if (staging + bytes <= kStagingSize && bytes <= kPerFrame) {
+    if (staging + bytes <= kStagingSize && bytes <= kReplacedPerFrame) {
         to = s.cpu + kStagingOff + staging;
         from = s.gpu + kStagingOff + staging;
         s.stagingUsed = staging + bytes;
@@ -209,10 +225,38 @@ uint32_t Renderer::upload_replacement(const TexSnap& snap) {
     stats_.texUploadBytes += bytes;
     stats_.newTextures++;
     texImages_++;
-    descLevels_[id] = uint8_t(levels | kReplaced);
-    if (menu_state().loaded++ < 4)
-        log_printf("textures: %ux%u shown as %ux%u, %u levels\n", snap.w, snap.h, base.width, base.height, levels);
+    uint32_t larger = 0;  // times two
+    while (larger < 7 && base.width >> (larger + 1) >= width) ++larger;
+    descLevels_[id] = uint8_t(std::min(levels, 15u) | larger << 4 | kReplaced);
     return id;
+}
+
+void Renderer::use_button_strip(DrawCall& d) {
+    using Buttons = ButtonPictures;
+    const uint32_t maps = d.traits.usedMaps;
+    if (!buttonSetting_ || !d.flat() || !maps || (maps & (maps - 1)) || d.traits.nuv != 1) return;
+    const int map = __builtin_ctz(maps);
+    const GxTextureDesc& tex = d.st.textures[map];
+    if (d.ev.efb_tex[map] >= 0 || !is_texture(tex, kGxC8, Buttons::kSheetWidth, Buttons::kSheetHeight)) return;
+    for (const GxVertex& v : d.ev.verts) {
+        const float column = v.uv[0][0] * 32, row = v.uv[0][1] * 9;
+        if (row < .98f || row > 2.02f || column < Buttons::kFirst - .02f || column > Buttons::kLast + 1.02f) return;
+        // The icon in the middle, but not the edges it shares with its neighbours.
+        if (column > Buttons::kNotAButton + .02f && column < Buttons::kNotAButton + .98f) return;
+    }
+    // From the edge before to the edge after it.
+    float low = 32, high = 0;
+    for (const GxVertex& v : d.ev.verts) low = std::min(low, v.uv[0][0] * 32), high = std::max(high, v.uv[0][0] * 32);
+    if (low < Buttons::kNotAButton + .5f && high > Buttons::kNotAButton + .5f) return;
+
+    constexpr uint64_t kUid = ~0ull;  // no texture of the game has it
+    d.buttonStrip = cached_texture(kUid);
+    if (d.buttonStrip) return;
+    const std::shared_ptr<const PackImage> image = button_pictures().image(Buttons::kStrip);
+    d.buttonStrip = image ? upload_picture(*image, Buttons::kStripWidth) : 0;
+    if (!d.buttonStrip) return;
+    texMap_.emplace(kUid, GpuTex{d.buttonStrip, nullptr});
+    remember_texture(kUid, d.buttonStrip);
 }
 
 // Forget the originals whose replacement has arrived: their next draw takes it.
@@ -251,7 +295,15 @@ uint32_t Renderer::gpu_texture(const std::shared_ptr<const TexSnap>& snap, int p
         stats_.texHits++;
         return desc;
     }
-    if (textureMode_ == 1 && plane < 0 && snap->replacement >= 0) {
+    if (buttonSetting_ && plane < 0 && snap->button >= 0) {
+        const std::shared_ptr<const PackImage> image = button_pictures().image(snap->button);
+        if (const uint32_t desc = image ? upload_picture(*image, snap->w) : 0) {
+            texMap_.emplace(snap->uid, GpuTex{desc, snap});
+            remember_texture(snap->uid, desc);
+            return desc;
+        }
+    }
+    if (textureMode_ && plane < 0 && snap->replacement >= 0) {
         if (const uint32_t desc = upload_replacement(*snap)) {
             texMap_.emplace(snap->uid, GpuTex{desc, snap});
             remember_texture(snap->uid, desc);

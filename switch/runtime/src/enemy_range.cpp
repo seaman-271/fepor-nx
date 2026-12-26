@@ -42,7 +42,6 @@ constexpr uint32_t kFog = 0xffff84e9u;         // from r13, byte: 1 or 2 on maps
 
 // Offsets in a unit.
 constexpr uint32_t kNext = 388, kNumber = 408, kX = 414, kY = 415, kState = 416;
-constexpr uint32_t kMarkedByA = 0x800;   // state bit: the player has marked this enemy
 constexpr uint32_t kGone = 0x010000dcu;  // state bits: dead, carried, not on the map
 
 constexpr int kEdge = 64;
@@ -55,10 +54,8 @@ std::atomic<uint64_t> g_pressed{0};
 bool g_on = false, g_stale = true, g_ready = false, g_cancelled = false;
 std::vector<uint32_t> g_waiting;                  // units still to be looked at
 bool g_drawing = false;
-bool g_visible = false;                           // drawn in the last frame of the map
 bool g_found[kEdge * kEdge], g_shown[kEdge * kEdge];
 uint16_t g_marks[kEdge * kEdge];                  // g_shown as the game would mark it
-bool g_listed[256], g_marked[256];                // the enemies, by number
 
 uint32_t at(uint32_t ea) { return ea & 0x01ffffffu; }
 uint32_t u32(const uint8_t* p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
@@ -97,17 +94,14 @@ private:
 void list_enemies(const uint8_t* ram) {
     g_waiting.clear();
     std::memset(g_found, 0, sizeof g_found);
-    std::memset(g_listed, 0, sizeof g_listed);
     uint32_t unit = u32(ram + at(kEnemies));
     for (int n = 0; unit && n < 160; n++) {
         const uint8_t* u = ram + at(unit);
         const uint8_t x = u[kX], y = u[kY];
         // Enemies in the fog are not on the map of units and stay hidden.
         if (!(u32(u + kState) & kGone) && x < kEdge && y < kEdge &&
-            ram[at(kMap) + kUnitAt + y * kEdge + x] == u[kNumber]) {
+            ram[at(kMap) + kUnitAt + y * kEdge + x] == u[kNumber])
             g_waiting.push_back(unit);
-            g_listed[u[kNumber]] = true;
-        }
         unit = u32(u + kNext);
     }
 }
@@ -177,7 +171,6 @@ void fepor::enemy_ranges_changed(const Context& c) {
 
 bool fepor::enemy_ranges_draw(Context& c) {
     if (g_drawing) return false;  // called from below
-    g_visible = false;
     if (g_cancelled) {
         g_cancelled = false;
         play(c, kCancelled);
@@ -203,12 +196,10 @@ bool fepor::enemy_ranges_draw(Context& c) {
         look_at_enemies(c);
         if (g_waiting.empty()) {
             std::memcpy(g_shown, g_found, sizeof g_shown);
-            std::memcpy(g_marked, g_listed, sizeof g_marked);
             g_ready = true;
         }
     }
     if (!g_ready) return false;
-    g_visible = true;
     {
         Borrowed game(c, 0, 0);
         mark_tiles(c);
@@ -260,8 +251,4 @@ bool fepor::marked_tiles_draw(Context& c, uint32_t pictures) {
         }
     }
     return true;
-}
-
-uint32_t fepor::enemy_range_mark(const uint8_t* ram, uint32_t unit) {
-    return g_visible && g_marked[ram[at(unit) + kNumber]] ? kMarkedByA : 0;
 }

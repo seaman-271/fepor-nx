@@ -38,7 +38,9 @@ later chapters may still have bugs I haven't seen.
 - Buttons can be remapped, and the C-stick inverted
 - L + R + Plus resets to the title without closing the game
 - The logos at startup can be skipped
-- Custom textures: `.dds` files of any size, see [Custom textures](#custom-textures)
+- The button pictures in the menus are the Switch's, and follow the buttons you set. GameCube buttons are
+  still there as an option
+- Custom textures: `.dds` and `.png` files of any size, see [Custom textures](#custom-textures)
 - FPS and resolution show up in Status Monitor Overlay if you have SaltyNX
 - Ike no longer ends up with an inventory full of Iron Swords, a bug in the USA version
 
@@ -71,7 +73,8 @@ changes when you restart the game or press L + R + Plus.
   (sharp pixels) or bilinear (softer).
 - Anisotropic filtering keeps the ground sharp at a distance: off, 2x, 4x (the default), 8x or 16x.
 - SMAA smooths jagged edges on maps and in battles. It's off by default because it takes GPU time.
-- CRT filter: scanlines and soft dark edges. Off by default.
+- CRT filter: A is soft, B is strong, C has dark lines. Handheld and docked have their own setting, both off
+  by default.
 - The original drops to 30 FPS for the big spells. The port blends frames in between to show them at 60.
 
 All of this is in the settings menu. Hold Minus to open it, or change it to a single press in the
@@ -125,15 +128,19 @@ The System tab of the settings menu shows whether Maniac and the undub are insta
 
 ### Custom textures
 
-Put `.dds` files in `switch/fepor-nx/textures`. Subfolders are read too, so you can copy a Dolphin texture
-pack there as it is. Then set Custom textures to Load in the Game tab.
+Put `.dds` or `.png` files in `switch/fepor-nx/textures`. Subfolders are read too, so you can copy a Dolphin
+texture pack there as it is. The port finds them when it starts. You can turn them off in the Game tab.
 
 - The files need the names Dolphin uses, like `tex1_256x256_0382cca965088e68_0.dds`. `$` in place of a hash
   works as well.
-- They can be any size up to 8192x8192, as BC1, BC2, BC3, BC7 (DXT1 to DXT5) or uncompressed RGBA8. BC7 or
-  BC3 with mipmaps is the best choice. `.png` files don't work.
-- Without Precache textures, a file is read when its texture first shows up, so you may see the original
-  for a moment. With it, all files are read into memory at the start, as many as fit.
+- They can be any size up to 8192x8192. `.dds` files can be BC1, BC2, BC3, BC7 (DXT1 to DXT5) or
+  uncompressed RGBA8. BC7 or BC3 with mipmaps is the best choice for large textures, because `.png` files
+  take four times the memory.
+- The files are read into memory at the start, small ones first, as many as fit. The others are read when
+  their texture first shows up, so you may see the original for a moment. Precache textures in the Game tab
+  turns this off.
+- The Switch button pictures are used instead of the ones in a pack. Set Button pictures to GameCube to see
+  the pack's.
 - New files are found the next time you start the port.
 
 ### Start it
@@ -154,7 +161,7 @@ To update, build again and replace `switch/fepor-nx/fepor-nx.nro`. Your saves an
 - **"Cannot use japan.dat":** it was cut off while copying, or made with another disc. Make it again, or
   delete it to play without Maniac.
 - **It stops while compiling:** you probably ran out of memory. It needs about 4 GB free.
-- **Using an existing save:** put the `.gci` in `switch/fepor-nx/saves/`.
+- **Using an existing save:** put the `.gci` in `switch/fepor-nx/saves/card1/`.
 - **Removing the build tools:** on Windows, `wsl --unregister FEPoR`. On Linux,
   `podman rmi fepor-switch-builder devkitpro/devkita64:20260219` (or `docker rmi`).
 

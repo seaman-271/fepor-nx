@@ -20,6 +20,7 @@ struct CrtUbo {
     float spread;           // of the light, in pixels
     float fade;             // of the picture towards its edges, in pixels
     float left, top, right, bottom;  // of the picture
+    float dark, bright, stripes, blur;  // see crt.frag
 };
 
 // Tables wait in the misc block until the GPU copies them.
@@ -129,7 +130,7 @@ void Renderer::smooth_scene() {
 }
 
 // The finished picture is in the picture image. Put it on the screen as a tube shows it.
-void Renderer::draw_crt(DkCmdBuf cb, const PresentArea& area) {
+void Renderer::draw_crt(DkCmdBuf cb, const PresentArea& area, int kind) {
     dkCmdBufBarrier(cb, DkBarrier_Fragments, DkInvalidateFlags_Image);
     DkImageView screen;
     dkImageViewDefaults(&screen, &swapImg_[swapImage_]);
@@ -141,9 +142,15 @@ void Renderer::draw_crt(DkCmdBuf cb, const PresentArea& area) {
     // The dark edges are those of the picture, or of the screen when borders fill its sides.
     const float w = float(width_), h = float(height_);
     const float left = borderOn_ ? 0.f : area.left, right = borderOn_ ? w : area.left + area.width;
+    // A and B, for 720 and 1080 lines. C has none of this.
+    static constexpr float kLines[2][2][4] = {{{.42f, .76f, 0.f, .25f}, {.34f, .70f, .07f, .3f}},
+                                              {{.22f, .58f, 0.f, .25f}, {.14f, .52f, .13f, .3f}}};
+    static constexpr float kDark[4] = {};
+    const float* lines = kind == 3 ? kDark : kLines[kind == 2][height_ > 900];
     const CrtUbo ubo{w,     h,           1.f / float(efbW_), 1.f / float(efbH_),
                      pitch, 1.f / pitch, h / 360.f,          h / 32.f,
-                     left,  area.top,    right,              area.top + area.height};
+                     left,  area.top,    right,              area.top + area.height,
+                     lines[0], lines[1],  lines[2],           lines[3]};
     const uint32_t picture = kDescEffects + kPicture;
     effect_pass(cb, fsCrt_, &picture, 1, &ubo, sizeof ubo, width_, height_);
 }

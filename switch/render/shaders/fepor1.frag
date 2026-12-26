@@ -37,8 +37,16 @@ layout(std140, binding = 0) uniform FeporState
 
 
 // UI area resampling. Negative z marks the source dimensions.
+// Negative w: a larger picture from the player's folder. Stay inside the original
+// texel, as a clear one next to it would shine through. The fraction is half a new texel.
 vec2 uiAreaUV(vec2 uv, vec2 sizePx)
 {
+    if (sizePx.y < 0.0) {
+        const float inset = fract(-sizePx.y);
+        const vec2 size = vec2(sizePx.x, floor(-sizePx.y));
+        const vec2 texel = floor(uv * size);
+        return clamp(uv * size, texel + inset, texel + 1.0 - inset) / size;
+    }
     vec2 p = uv * sizePx;
     vec2 footprint = clamp(fwidth(p), vec2(0.0001), vec2(1.0));
     vec2 boundary = floor(p + 0.5);

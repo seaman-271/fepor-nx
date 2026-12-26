@@ -61,6 +61,9 @@ struct NoInitAlloc {
 int find_replacement(uint8_t format, uint32_t width, uint32_t height, const uint8_t* data, size_t size,
                      const std::vector<uint8_t>* palette) noexcept;
 
+// Which picture of a GameCube button it is, or -1 (button_pictures.h).
+int find_button_picture(uint8_t format, uint32_t width, uint32_t height, const uint8_t* data, size_t size) noexcept;
+
 // Immutable RGBA8 snapshot, or a compact tiled I8 movie plane.
 struct TexSnap {
     uint32_t w = 0, h = 0;
@@ -70,6 +73,7 @@ struct TexSnap {
     // cache is keyed by it, so a freed snapshot's address cannot alias a new one.
     uint64_t uid = 0;
     int replacement = -1;  // in the texture_pack()
+    int button = -1;       // in button_pictures()
     TexSnap() {
         static std::atomic<uint64_t> next{1};
         uid = next.fetch_add(1, std::memory_order_relaxed);

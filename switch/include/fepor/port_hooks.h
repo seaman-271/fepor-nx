@@ -23,8 +23,6 @@ bool enemy_ranges_draw(Context& c);
 /// Called by the same function before its loop over the map: draws the marked tiles, all that
 /// share a picture at once. `pictures` is the address of its 16 texture objects. False: not done.
 bool marked_tiles_draw(Context& c, uint32_t pictures);
-/// When the map draws the marks over a unit (8004d3a4): the state bit of a marked enemy, or 0.
-uint32_t enemy_range_mark(const uint8_t* ram, uint32_t unit);
 void enemy_ranges_changed(const Context& c);  // when the game updates its map of units (8002297c)
 
 // ---- Waiting (intr.cpp)

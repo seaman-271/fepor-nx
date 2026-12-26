@@ -268,6 +268,7 @@ public:
 // ---- boot.cpp: the player's disc image (GC ISO/GCM, read by disc offset)
 class Rvz;
 /// The game disc: a plain image (.iso) or an .rvz.
+class DiscCopy;
 class Disc {
 public:
     Disc();
@@ -282,6 +283,9 @@ public:
     bool sys_file(const char* name, std::vector<uint8_t>& out, std::string* err) const;
     bool read_at(uint64_t offset, uint8_t* buf, size_t len) const;
     void find_sword_event(const std::vector<uint8_t>& fst);
+    /// Copy the game's files into spare memory while it runs, see disc_copy.h.
+    void start_copy();
+    void stop_copy();
     /// Lay the installer's japan.dat (see tools/japan.py) over the disc. Call after open().
     bool add_japan(const std::string& path, std::string* err);
     uint64_t size() const { return size_; }
@@ -299,6 +303,8 @@ private:
     int japan_fd_ = -1;
     uint64_t disc_size_ = 0;  // without the pieces after its end
     std::unique_ptr<Rvz> rvz_;  // null: a plain image
+    std::string path_;
+    std::unique_ptr<DiscCopy> copy_;
     uint64_t size_ = 0;
     std::string game_id_;
     std::vector<uint8_t> boot_, bi2_;

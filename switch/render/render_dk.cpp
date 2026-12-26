@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "button_pictures.h"
 #include "in_between.h"
 #include "input.h"
 #include "renderer.h"
@@ -45,7 +46,11 @@ bool Renderer::begin_frame() {
         menu_state().loaded = 0;
         needTexReset_ = true;
     }
-    const bool precache = textureMode_ == 1 && menu_state().precache.load();
+    if (const uint64_t setting = ButtonPictures::setting(); !menu_state().open.load() && buttonSetting_ != setting) {
+        buttonSetting_ = setting;
+        needTexReset_ = true;
+    }
+    const bool precache = textureMode_ && menu_state().precache.load();
     if (precache_ != precache) {
         precache_ = precache;
         texture_pack().precache(precache);

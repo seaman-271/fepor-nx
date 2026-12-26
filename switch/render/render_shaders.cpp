@@ -212,7 +212,10 @@ void Renderer::bind_shaders(Slot& s, const DrawCall& d) {
     stats_.affineDraws += affine;
 
     DkShader const* spec = nullptr;
-    const bool genericPath = kind == kGeneric || d.one_stage_kind() || kind == kTev3b;
+    // The specialised shaders cannot draw pictures with an inset (see uiAreaUV in the shaders).
+    bool inset = false;
+    for (int m = 0; m < 8 && d.flat(); m++) inset |= (d.traits.usedMaps & (1u << m)) && d.texScale[m][3] < 0;
+    const bool genericPath = !inset && (kind == kGeneric || d.one_stage_kind() || kind == kTev3b);
     if (specOn_ && !d.direct && !d.fog_curve() && genericPath) spec = spec_shader(d.ev);
 
     const uint16_t key =

@@ -73,6 +73,8 @@ bool Renderer::clip_scissor(DrawCall& d) const {
     d.top = std::max(0, scissor[1]);
     d.right = std::min((int)fepor::rt::kEfbW - 1, scissor[0] + scissor[2] - 1);
     d.bottom = std::min((int)fepor::rt::kEfbH - 1, scissor[1] + scissor[3] - 1);
+    // The widescreen patch squeezes the convoy's list twice here: names and portraits were cut off.
+    if (wide_ && d.left == 324 && d.right == 438) d.right = 505;
     if (d.left > d.right || d.top > d.bottom) return false;
     const NativeGrid grid = this->grid();
     d.pixelLeft = std::clamp(grid.x(d.left), 0, (int)efbW_ - 1);
@@ -198,6 +200,12 @@ bool Renderer::choose_texture(DrawCall& d, int map) {
     const Event& ev = d.ev;
     const GxTextureDesc& tex = d.st.textures[map];
     float* scale = d.ownScale[map];
+    if (d.buttonStrip) {
+        d.handles[map] = dkMakeTextureHandle(d.buttonStrip, sampler_id(0, 0, true, 2));
+        scale[0] = scale[1] = 1;
+        scale[2] = scale[3] = 0;
+        return true;
+    }
     if (ev.efb_tex[map] >= 0) {
         const uint32_t slot = (uint32_t)ev.efb_tex[map] % kCopySlots;
         const CopyImage& copy = copyImages_[slot];
@@ -240,18 +248,22 @@ bool Renderer::choose_texture(DrawCall& d, int map) {
         stats_.mipDraws++;
     }
     const uint8_t replaced = descLevels_[image];
+    float inset = 0;  // of a replaced picture, see uiAreaUV in the shaders
     if (replaced & kReplaced) {
         // Of any size, so neither the game's filter nor the one for its texels fits.
         const uint32_t anisotropy = d.flat() ? 0 : uint32_t(menu_state().aniso.load(std::memory_order_relaxed));
         area = false;
-        sampler = sampler_id(d.mirrorS ? 2 : tex.wrap_s, tex.wrap_t, true, (replaced & ~kReplaced) > 1 ? 2 : 0, anisotropy);
+        // Portraits have holes for the eyes and the mouth: smaller levels would blur across their edges.
+        const bool smaller = (replaced & 15u) > 1 && !d.portrait;
+        sampler = sampler_id(d.mirrorS ? 2 : tex.wrap_s, tex.wrap_t, true, smaller ? 2 : 0, anisotropy);
+        if (d.flat() && !smaller) inset = 0.5f / float(1u << ((replaced >> 4) & 7u));
     }
     d.handles[map] = dkMakeTextureHandle(image, sampler);
     scale[0] = tex.uv_s;
     scale[1] = tex.uv_t;
     // The area filter needs the size. z is negative for it: positive means an EFB copy.
-    scale[2] = area ? -float(tex.width) : 0.0f;
-    scale[3] = area ? float(tex.height) : 0.0f;
+    scale[2] = area || inset > 0 ? -float(tex.width) : 0.0f;
+    scale[3] = area ? float(tex.height) : inset > 0 ? -(float(tex.height) + inset) : 0.0f;
     return image != kDescWhite;
 }
 
@@ -765,7 +777,30 @@ bool Renderer::on_draw(const Event& ev) {
     if (fully_transparent(d)) return true;
     if (ends_scene(d)) smooth_scene();
     if (!set_topology(d) || !clip_scissor(d) || !use_marks(d)) return true;
+    // The outline of the figure on the status screen comes after everything else: keep it off the help.
+    if (d.traits.shadow && scene_.help.width() > 0) return emit_around(d, scene_.help);
     return emit(d);
+}
+
+// The draw without the part in the box.
+bool Renderer::emit_around(const DrawCall& whole, GuestBox box) {
+    box.left += scene_.handShift - 1.f;
+    box.right += scene_.handShift + 1.f;
+    const GuestBox parts[4] = {{0, kGuestWidth, 0, box.top},
+                               {0, kGuestWidth, box.bottom, kGuestHeight},
+                               {0, box.left, box.top, box.bottom},
+                               {box.right, kGuestWidth, box.top, box.bottom}};
+    bool done = true;
+    for (const GuestBox& part : parts) {
+        DrawCall d(whole.ev, whole.traits);
+        if (!set_topology(d) || !clip_scissor(d)) continue;
+        d.limit = whole.limited ? whole.limit : GuestBox{0, kGuestWidth, 0, kGuestHeight};
+        d.limit = {std::max(d.limit.left, part.left), std::min(d.limit.right, part.right),
+                   std::max(d.limit.top, part.top), std::min(d.limit.bottom, part.bottom)};
+        d.limited = true;
+        if (d.limit.left < d.limit.right && d.limit.top < d.limit.bottom) done = emit(d) && done;
+    }
+    return done;
 }
 
 bool Renderer::emit(DrawCall& d) {
@@ -784,6 +819,7 @@ bool Renderer::emit(DrawCall& d) {
     bool visible = true;
     if (d.map) visible = upload_map_vertices(s, d);
     else {
+        use_button_strip(d);
         upload_sprite_vertices(s, d);
         add_marks(d, nullptr);
     }

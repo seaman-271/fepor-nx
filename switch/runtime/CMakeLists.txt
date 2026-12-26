@@ -18,6 +18,7 @@ set(CORE_SOURCES
   src/trace.cpp
   src/machine.cpp
   src/boot.cpp
+  src/disc_copy.cpp
   src/rvz.cpp
   src/zstd.cpp
   src/forecast.cpp

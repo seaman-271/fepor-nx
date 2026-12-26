@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.4.0
+
+To update, build again with the web installer or the build script and replace `fepor-nx.nro`. Saves and
+settings stay.
+
+- Fixed some broken UI adjustments in 16:9.
+- Two new CRT filters. Handheld and docked each have their own setting.
+- Fixed custom texture support. It now reads `.png` as well as `.dds`, including textures with mipmaps
+  (`_m` in the name).
+- Optional Switch button prompts, on by default. Button pictures in the Game tab brings the GameCube ones
+  back.
+- Showing the range of all enemies no longer puts the blinking icon on every enemy, only on the ones you
+  select yourself.
+- Memory card 1 has its own folder now, `saves/card1`. Your saves are moved there the first time you start
+  this version.
+
 ## 1.3.0
 
 To update, build again with the web installer or the build script and replace `fepor-nx.nro`. Saves and

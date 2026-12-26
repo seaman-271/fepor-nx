@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "fepor/port_hooks.h"
+#include "fepor/disc_copy.h"
 #include "fepor/rt.h"
 #include "fepor/state_io.h"
 
@@ -176,7 +177,14 @@ struct Di::Impl {
             if (stop) return;
             request = false;
             lk.unlock();
+            const uint64_t begin = profile_ns();
             ok = read_to_ram();
+            const uint32_t took = uint32_t((profile_ns() - begin) / 1000);
+            g_disc_stats.reads.fetch_add(1, std::memory_order_relaxed);
+            g_disc_stats.bytes.fetch_add(uint32_t(rd_len), std::memory_order_relaxed);
+            g_disc_stats.microseconds.fetch_add(took, std::memory_order_relaxed);
+            if (took > g_disc_stats.longest.load(std::memory_order_relaxed))
+                g_disc_stats.longest.store(took, std::memory_order_relaxed);
             done.store(true, std::memory_order_release);
             done.notify_all();
             lk.lock();

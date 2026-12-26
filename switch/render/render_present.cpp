@@ -149,7 +149,15 @@ bool Renderer::finish_scene() {
     std::copy_n(scene.windows, baseWindowCount_, baseWindows_);
     battleShown_ = battle;
     fightShown_ = fight;
+    space_captions();
     windowsShown_ = scene.windowCount != 0;
+    itemsShown_ = false;
+    triangleTop_ = kGuestHeight;
+    for (uint32_t i = 0; i < scene.windowCount; ++i) {
+        const SideWindow& window = scene.windows[i];
+        itemsShown_ |= window.kind == WindowKind::List && window.shift < 0.f;
+        if (window.kind == WindowKind::Triangle) triangleTop_ = window.area.top;
+    }
     panelFrame_ ^= 1u;
     panelCount_[panelFrame_] = 0;
     scene_ = Scene{};
@@ -260,15 +268,15 @@ bool Renderer::show_frame(const Event& ev) {
         return false;
     }
     swapImage_ = image;
-    const bool crt = menu_state().crt.load(std::memory_order_relaxed) != 0;
+    const int crt = (docked() ? menu_state().crtDock : menu_state().crtHand).load(std::memory_order_relaxed);
     if (ev.keep_picture) {
         draw_picture(s, area, true);
         draw_overlays(s.cb);
         keep_picture(s.cb);
     }
-    draw_picture(s, area, crt);
+    draw_picture(s, area, crt != 0);
     draw_overlays(s.cb);
-    if (crt) draw_crt(s.cb, area);
+    if (crt) draw_crt(s.cb, area, crt);
     draw_menu(s.cb);
 
     // The present draw reads the EFB. Order those reads before the next list's

@@ -7,7 +7,7 @@
 //   *.iso or *.rvz                   GameCube USA disc image (GFEE01), any name
 //   japan.dat                        optional: Maniac and Japanese voices, made by the installer
 //   textures/                        optional: custom textures, see render/texture_pack.h
-//   saves/*.gci                      memory card slot A, one file per save (as in Dolphin's GCI folder)
+//   saves/card1/*.gci                memory card 1, one file per save (as in Dolphin's GCI folder); up to card6
 //   logs/game.log                    run log (overwritten each run)
 // Controls: A = A, B = B, X = X, Y = Y, Plus = START, ZL = L, ZR = R, R = Z,
 // left stick = main stick, right stick = C stick, D-pad. Hold MINUS for a second:
@@ -493,6 +493,7 @@ int main(int, char**) {
         return 1;
     }
 
+    fepor_nx::SaveCards::move_old_saves();
     insert_card();
 
     auto queue = std::make_shared<FrameQueue>();
@@ -515,6 +516,7 @@ int main(int, char**) {
     if (!fepor_nx::border_load(g_disc)) fepor::rt::log_printf("boot: side border artwork not found\n");
 
     fepor_nx::texture_pack().open(kTexturesDir);
+    if (fepor_nx::menu_state().custom.load() && fepor_nx::menu_state().precache.load()) fepor_nx::texture_pack().precache(true);
 
     g_entry = entry;
     fepor::rt::log_printf("boot: starting renderer (guest starts after the renderer is ready)\n");
@@ -528,6 +530,7 @@ int main(int, char**) {
                     return;
                 }
                 g_guest_started = true;
+                g_disc.start_copy();
             },
             audio_tick);
     } catch (const std::exception& e) {
@@ -542,6 +545,7 @@ int main(int, char**) {
         console_message("Cannot start the guest thread.", "See logs/game.log on the SD card.");
     }
     queue->stop();
+    g_disc.stop_copy();
     fepor_nx::texture_pack().stop();
     audio.shutdown();
     g_audio = nullptr;

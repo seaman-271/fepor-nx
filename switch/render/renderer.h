@@ -312,6 +312,7 @@ private:
     void load_spec_shaders();
     const DrawTraits& traits(const GxRenderState& st);
     bool emit(DrawCall& d);
+    bool emit_around(const DrawCall& whole, GuestBox box);
 
     // ---- The alpha channel (alpha_area.cpp)
     struct Marks {
@@ -360,6 +361,10 @@ private:
     uint32_t gpu_texture(const std::shared_ptr<const TexSnap>& snap, int plane, uint32_t levels = 1);
     uint32_t cached_texture(uint64_t uid);
     uint32_t upload_replacement(const TexSnap& snap);
+    // width: of the original
+    uint32_t upload_picture(const PackImage& image, uint32_t width);
+    // The buttons of the sheet with small icons when a draw shows nothing else of it, see button_pictures.h.
+    void use_button_strip(DrawCall& d);
     void show_replacements();
     void remember_texture(uint64_t uid, uint32_t desc);
     void write_texels(uint8_t* dst, const std::shared_ptr<const TexSnap>& snap, int plane);
@@ -397,6 +402,9 @@ private:
     void write_vertex(const DrawCall& d, const SpriteBatch& batch, const GxVertex& v, uint8_t* out) const;
     void place_battle_quad(SpriteCell& cell, bool inCentredRun);
     void place_talk_quad(SpriteCell& cell, const GxVertex* v, const GxTextureDesc* tex, bool panelCandidate);
+    void watch_help(const DrawCall& d, const GxTextureDesc* tex);
+    void place_caption(const DrawCall& d, SpriteBatch& batch);
+    void space_captions();
     void place_window_quad(SpriteCell& cell, const GxVertex* v, const GxTextureDesc* tex);
     void note_window(const GuestBox& box, const GxVertex* v, const GxTextureDesc& tex);
     float item_box_shift(const GuestBox& box, float shift) const;
@@ -435,7 +443,7 @@ private:
                      uint32_t uboSize, uint32_t w, uint32_t h);
     bool ends_scene(const DrawCall& d) const;
     void smooth_scene();
-    void draw_crt(DkCmdBuf cb, const PresentArea& area);
+    void draw_crt(DkCmdBuf cb, const PresentArea& area, int kind);  // 1 A, 2 B, 3 C
 
     // render_shots.cpp
     void plain_copy(DkCmdBuf cb, uint32_t desc, const DkImageView& target, uint32_t w, uint32_t h);
@@ -542,7 +550,7 @@ private:
     uint64_t texUidKey_[256] = {};
     uint32_t texUidDesc_[256] = {};
     uint8_t descLevels_[kMaxImageDescs] = {};  // mip levels of a texture, 0 or 1 = none
-    static constexpr uint8_t kReplaced = 0x80;  // added to them: from the player's folder
+    static constexpr uint8_t kReplaced = 0x80;  // added to them: from the player's folder, with how much larger it is above the four bits for levels
     // Textures shown in their original form until their replacement is there.
     struct Waiting {
         uint64_t uid;
@@ -558,6 +566,7 @@ private:
     uint32_t texImages_ = 0;
     bool needTexReset_ = false;
     int textureMode_ = 0;
+    uint64_t buttonSetting_ = 0;  // ButtonPictures::setting() the textures were made with
     bool precache_ = false;
     TextureRun texRun_;
     // Movie pictures (Y, U, V) are overwritten in place, one set per frame slot.
@@ -576,8 +585,17 @@ private:
         float left;  // of the window itself, without the margin
         float shift;
         GuestBox panel{};  // without the margin (screens of the base)
+        float drop = 0;    // how far down it goes (HP bars of a fight on the map)
     };
     static constexpr uint32_t kMaxWindows = 40;
+    // A button and what it does, in the row at the bottom of the screen.
+    struct Caption {
+        float icon = 0;             // its middle
+        float first = 0;            // that of its first half
+        float text = 0, end = 0;    // left and right end of the words
+        float iconShift = 0, textShift = 0;
+    };
+    static constexpr uint32_t kMaxCaptions = 12;
     struct Scene {
         unsigned mapDraws = 0;         // draws with packed vertices: a 3D scene
         unsigned multiStageDraws = 0;  // three or more TEV stages
@@ -594,8 +612,11 @@ private:
         bool placePicture = false;           // a picture of a place fills the screen
         bool shade = false, mapBar = false;  // the darkened map and the button bar of the preparations
         uint64_t picture = 0;      // the snapshot of a 4:3 picture
-        bool message = false;      // of the base; nothing but its text follows
-        float handShift = 0;       // of the hand that points at a choice in the base
+        bool message = false;      // or help; nothing but its text follows
+        bool handShown = false;  // on the map
+        float handLeft = 0;
+        float messageRight = 0, messageBottom = 0;  // of help over the windows of the map
+        float handShift = 0;       // of the hand that points at a choice
         bool dialogueBox = false;  // the 4:3 picture has a dialogue box below
         float black = 0;           // opacity of a black layer over everything
         float hudAlpha = 0, hudFade = 0;           // opacity of the battle's HP bars, and of the black over them
@@ -606,11 +627,18 @@ private:
         float talkLeftEnd = 0, talkRightStart = 0;
         SideWindow windows[kMaxWindows];
         uint32_t windowCount = 0;
+        Caption captions[kMaxCaptions];
+        uint32_t captionCount = 0;
+        GuestBox help;  // the window with help, before it moves to its place
     };
     Scene scene_;
     // The same about the previous frame.
     bool battleShown_ = false, fightShown_ = false, windowsShown_ = false, statsShown_ = false;
     bool baseShown_ = false, prepareShown_ = false;
+    Caption captions_[kMaxCaptions]{};
+    uint32_t captionCount_ = 0;
+    bool itemsShown_ = false;  // a list of items at the left of the map
+    float triangleTop_ = 0;    // of the weapon triangle's window beside it
     SideWindow baseWindows_[kMaxWindows]{};
     uint32_t baseWindowCount_ = 0;
     float figureShift_ = 0;

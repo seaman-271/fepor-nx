@@ -10,9 +10,15 @@
 #include <sys/stat.h>
 #include <switch.h>
 
+#include <vector>
+
+#include "fepor/rt.h"
+
 namespace fepor_nx {
 namespace {
 constexpr const char* kSaves = "sdmc:/switch/fepor-nx/saves";
+
+bool g_card1_in_root = false;  // its folder could not be made or filled
 
 constexpr std::time_t kYear2000 = 946684800;
 
@@ -74,7 +80,50 @@ SaveCards& save_cards() {
 }
 
 std::string SaveCards::folder(int card) {
-    return card > 0 ? std::string(kSaves) + "/card" + std::to_string(card + 1) : std::string(kSaves);
+    if (card == 0 && g_card1_in_root) return kSaves;
+    return std::string(kSaves) + "/card" + std::to_string(card + 1);
+}
+
+void SaveCards::move_old_saves() {
+    const std::string root = kSaves, card1 = folder(0);
+    const auto exists = [](const std::string& path) {
+        struct stat st{};
+        return ::stat(path.c_str(), &st) == 0;
+    };
+    if (!exists(card1) && ::mkdir(card1.c_str(), 0777) != 0) {
+        fepor::rt::log_printf("card: cannot make %s\n", card1.c_str());
+        g_card1_in_root = true;
+        return;
+    }
+    // A .bak is a save whose replacement was cut short; opening the card repairs it.
+    std::vector<std::string> names;
+    if (DIR* dir = ::opendir(kSaves)) {
+        while (const dirent* e = ::readdir(dir)) {
+            const std::string name = e->d_name;
+            const size_t dot = name.rfind('.');
+            if (name[0] == '.' || dot == std::string::npos) continue;
+            const bool bak = name.size() > 8 && !::strcasecmp(name.c_str() + name.size() - 8, ".gci.bak");
+            if (!bak && ::strcasecmp(name.c_str() + dot, ".gci")) continue;
+            const std::string save = bak ? name.substr(0, dot) : name;
+            if (exists(card1 + "/" + save) || exists(card1 + "/" + save + ".bak")) {
+                fepor::rt::log_printf("card: %s/%s stays there: card 1 has a save of that name\n", kSaves, name.c_str());
+                continue;
+            }
+            names.push_back(name);
+        }
+        ::closedir(dir);
+    }
+    for (size_t i = 0; i < names.size(); i++) {
+        if (std::rename((root + "/" + names[i]).c_str(), (card1 + "/" + names[i]).c_str()) == 0) {
+            fepor::rt::log_printf("card: %s moved to %s\n", names[i].c_str(), card1.c_str());
+            continue;
+        }
+        // All or none, or some of the saves would seem to be gone.
+        fepor::rt::log_printf("card: cannot move %s to %s\n", names[i].c_str(), card1.c_str());
+        while (i--) std::rename((card1 + "/" + names[i]).c_str(), (root + "/" + names[i]).c_str());
+        g_card1_in_root = true;
+        return;
+    }
 }
 
 void SaveCards::scan() {

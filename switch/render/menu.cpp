@@ -217,15 +217,24 @@ constexpr Item kItems[] = {
      2,
      &MenuState::aniso,
      {"Off", "2x", "4x", "8x", "16x"}},
-    {Kind::Check,
+    {Kind::Combo,
      0,
-     "CRT filter",
-     "Dark scanlines, a softer picture and dark edges, like on an old television.",
-     "crt",
-     2,
+     "CRT filter (handheld)",
+     "Like an old television, on the console's screen. A: soft, B: strong, C: dark lines.",
+     "crthand",
+     4,
      0,
-     &MenuState::crt,
-     {}},
+     &MenuState::crtHand,
+     {"Off", "A", "B", "C"}},
+    {Kind::Combo,
+     0,
+     "CRT filter (docked)",
+     "Like an old television, on the TV. A: soft, B: strong, C: dark lines.",
+     "crtdock",
+     4,
+     0,
+     &MenuState::crtDock,
+     {"Off", "A", "B", "C"}},
     {Kind::Check,
      0,
      "Docked settings in handheld",
@@ -245,6 +254,15 @@ constexpr Item kItems[] = {
      1,
      &MenuState::forecast,
      {}},
+    {Kind::Combo,
+     1,
+     "Button pictures",
+     "In the game's menus. Switch buttons follow the Controls tab.",
+     "prompts",
+     2,
+     1,
+     &MenuState::prompts,
+     {"GameCube", "Switch"}},
     {Kind::Check,
      1,
      "Skip intro logos",
@@ -254,22 +272,22 @@ constexpr Item kItems[] = {
      0,
      &MenuState::skiplogos,
      {}},
-    {Kind::Combo,
+    {Kind::Check,
      1,
      "Custom textures",
-     "Load from the textures folder, or dump originals (this session only).",
-     "custom",
-     3,
-     0,
+     "Shows the .dds and .png files from the textures folder.",
+     "textures",
+     2,
+     1,
      &MenuState::custom,
-     {"Off", "Load", "Dump"}},
+     {}},
     {Kind::Check,
      1,
      "Precache textures",
-     "Reads all custom .dds textures into memory at the start instead of when first seen.",
-     "precache",
+     "Reads custom textures into memory at the start instead of when first seen.",
+     "preload",
      2,
-     0,
+     1,
      &MenuState::precache,
      {}},
     {Kind::Button, 2, "A: select", "Press A, then the button you want.", nullptr, 0, kPadA, nullptr, {}},
@@ -384,11 +402,11 @@ void menu_load() {
             if (!std::strcmp(key, "chunk") && (v == 0 || v == 1)) menu_state().chunk = v;
             if (!std::strcmp(key, "spec") && (v == 0 || v == 1)) menu_state().spec = v;
             load_controls(key, v);
-            if (!std::strcmp(key, "crt") && v == 2) v = 1;  // had two kinds up to 1.1.6
+            if (!std::strcmp(key, "crt") && v > 0) menu_state().crtHand = 1, menu_state().crtDock = 2;  // one switch up to 1.3.0
             if (!std::strcmp(key, "card") && v >= 0 && v < kMaxCards) save_cards().wanted = v;
             for (const Item& it : kItems)
                 if (it.key && !std::strcmp(key, it.key) && v >= 0 && v < it.count)
-                    value(it) = (it.value == &MenuState::custom && v == 2) ? 0 : v;
+                    value(it) = v;
         }
         std::fclose(f);
         controls().free_range_button();
@@ -403,13 +421,12 @@ void menu_save() {
     }
     std::fputs(
         "[display]\n; text/ui: 0 area, 1 nearest, 2 bilinear\n"
-        "; aspect: 0 16:9, 1 4:3; movie: 0 original, 1 stretched, 2 zoom\n; custom: 1 load\n; anisotropy: 0 off, 1 2x, 2 4x, 3 8x, 4 16x\n; menuhold: 0 press, 1 hold\n; all others: 1 on, 0 "
+        "; aspect: 0 16:9, 1 4:3; movie: 0 original, 1 stretched, 2 zoom\n; anisotropy: 0 off, 1 2x, 2 4x, 3 8x, 4 16x\n; menuhold: 0 press, 1 hold\n; all others: 1 on, 0 "
         "off\n",
         f);
     for (const Item& it : kItems) {
         if (!it.key) continue;
-        const int v = value(it).load();
-        std::fprintf(f, "%s=%d\n", it.key, (it.value == &MenuState::custom && v == 2) ? 0 : v);
+        std::fprintf(f, "%s=%d\n", it.key, value(it).load());
     }
     std::fprintf(f, "card=%d\n", save_cards().wanted.load());
     std::fprintf(f, "; buttons: 0 A, 1 B, 2 X, 3 Y, 4 L, 5 R, 6 ZL, 7 ZR, 8 Plus, 9 left stick, 10 right stick\n");
@@ -522,35 +539,6 @@ void menu_tab(int step) {
     s.row = tab_first(tab);
     s.confirm = false;
     ++s.revision;
-}
-// Full RGBA8 snapshots, only on cold uploads. Movie planes never enter here.
-void menu_texture(unsigned char* p, unsigned w, unsigned h, int mode) {
-    if (!mode || !w || !h || w > 2048 || h > 2048) return;
-    size_t n = size_t(w) * h * 4;
-    uint64_t id = 14695981039346656037ull;
-    for (size_t i = 0; i < n; ++i) id = (id ^ p[i]) * 1099511628211ull;
-    char path[160];
-    std::snprintf(path, sizeof path, "sdmc:/switch/fepor-nx/%s/%ux%u-%016llx.rgba", mode == 2 ? "dump" : "textures", w,
-                  h, (unsigned long long)id);
-    if (mode == 2) {
-        static size_t total = 0;
-        if (total + n > 64u * 1024 * 1024 || ::access(path, F_OK) == 0) return;
-        ::mkdir("sdmc:/switch/fepor-nx/dump", 0777);
-        FILE* f = std::fopen(path, "wb");
-        if (f) {
-            total += std::fwrite(p, 1, n, f);
-            std::fclose(f);
-        }
-        return;
-    }
-    FILE* f = std::fopen(path, "rb");
-    if (!f) return;
-    std::vector<unsigned char> buf(n);
-    if (std::fread(buf.data(), 1, n, f) == n && std::fgetc(f) == EOF && !std::ferror(f)) {
-        std::memcpy(p, buf.data(), n);
-        ++menu_state().loaded;
-    }
-    std::fclose(f);
 }
 namespace {
 struct StateGrid {

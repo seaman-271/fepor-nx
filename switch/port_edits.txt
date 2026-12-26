@@ -27,12 +27,11 @@
 |#include "fepor/port_hooks.h"
 + 6181 1
 |    ::fepor::enemy_ranges_changed(c);
-@ unit_0004.cpp bf5406aa19c0e5c4b1c8d881ff6d24dc86fd56817d2412b3e05abbd61550cd92 eb9167215716f2edc9dd694adc4b62a1de446c1faaa07438c2672056c948f0f5
+@ unit_0004.cpp bf5406aa19c0e5c4b1c8d881ff6d24dc86fd56817d2412b3e05abbd61550cd92 b1654fbd8323dc195549e1d343cb7a6a495ee0cb86ee017cf40b51d006d75fb5
 ~ 1630 11 30 ::fepor::fog_difficulty(ld8(m, (r[4] + 0xa6u)
 ~ 1643 11 30 ::fepor::fog_difficulty(ld8(m, (r[4] + 0xa6u)
 ~ 1656 11 30 ::fepor::fog_difficulty(ld8(m, (r[4] + 0xa6u)
 ~ 14275 11 30 ::fepor::fog_difficulty(ld8(m, (r[4] + 0xa6u)
-~ 22092 36 0  | ::fepor::enemy_range_mark(m, r[31])
 + 2 1
 |#include "fepor/port_hooks.h"
 + 2551 1

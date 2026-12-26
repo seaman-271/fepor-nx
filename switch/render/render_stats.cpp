@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "renderer.h"
+#include "fepor/disc_copy.h"
 
 namespace fepor_nx {
 
@@ -86,6 +87,10 @@ void Renderer::poll_stats(bool force) {
     fepor::rt::frame_queue_hash_stats_and_reset(looked);
     log_printf("memory-v1: %llu MB of textures unchanged, %llu MB looked at, %llu changed without a word\n",
                (ull)(looked[0] >> 20), (ull)(looked[1] >> 20), (ull)looked[2]);
+    fepor::rt::DiscStats& disc = fepor::rt::g_disc_stats;
+    if (const uint32_t reads = disc.reads.exchange(0))
+        log_printf("disc: %u reads, %u KB, %u ms, longest %u ms\n", reads, disc.bytes.exchange(0) >> 10,
+                   disc.microseconds.exchange(0) / 1000, disc.longest.exchange(0) / 1000);
     log_timing(ns);
     log_draw_paths();
     log_gpu_timing();

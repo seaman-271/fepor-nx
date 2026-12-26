@@ -12,6 +12,7 @@
 #include <cstring>
 #include <mutex>
 
+#include "fepor/disc_copy.h"
 #include "fepor/port_hooks.h"
 #include "fepor/rt.h"
 #include "fepor/rvz.h"
@@ -67,12 +68,15 @@ bool Disc::open(const std::string& iso_path, std::string* err) {
     struct stat st{};
     if (fstat(fd_, &st) != 0) return fail(err, "cannot stat disc image " + iso_path);
     size_ = (uint64_t)st.st_size;
+    path_ = iso_path;
+    copy_ = std::make_unique<DiscCopy>();
     rvz_.reset();
     uint8_t magic[4] = {};
     if (read_file(fd_, 0, magic, sizeof magic) && Rvz::is_rvz(magic)) {
         rvz_ = std::make_unique<Rvz>();
         const auto file = [this, end = size_](uint64_t offset, uint8_t* buf, size_t len) {
-            return offset <= end && len <= end - offset && read_file(fd_, offset, buf, len);
+            return offset <= end && len <= end - offset &&
+                   ((copy_ && copy_->read(offset, buf, len)) || read_file(fd_, offset, buf, len));
         };
         if (!rvz_->open(file, err)) return false;
         size_ = rvz_->size();
@@ -121,7 +125,41 @@ bool Disc::read_disc(uint64_t offset, uint8_t* buf, size_t len) const {
         len = on_disc;
     }
     if (len == 0) return true;
-    return rvz_ ? rvz_->read_at(offset, buf, len) : read_file(fd_, offset, buf, len);
+    if (rvz_) return rvz_->read_at(offset, buf, len);
+    return (copy_ && copy_->read(offset, buf, len)) || read_file(fd_, offset, buf, len);
+}
+
+void Disc::start_copy() {
+    std::vector<uint8_t> fst;
+    if (!sys_file("fst.bin", fst, nullptr) || fst.size() < 12) return;
+    const size_t n = be32(fst.data() + 8);
+    if (n > fst.size() / 12) return;
+    std::vector<std::pair<uint64_t, uint64_t>> ranges;
+    for (size_t i = 1; i < n; i++) {
+        const uint8_t* const e = fst.data() + i * 12;
+        const size_t name = n * 12 + (be32(e) & 0xFFFFFFu);
+        if (e[0] != 0 || name >= fst.size()) continue;
+        const uint8_t* const text = fst.data() + name;
+        const uint8_t* const stop = std::find(text, static_cast<const uint8_t*>(fst.data()) + fst.size(), uint8_t{0});
+        if (stop - text > 4 && (!std::memcmp(stop - 4, ".thp", 4) || !std::memcmp(stop - 4, ".stm", 4))) continue;
+        const uint64_t at = be32(e + 4), size = be32(e + 8);
+        if (!size || at + size > disc_size_) continue;
+        if (rvz_) rvz_->where(at, size, ranges);
+        else ranges.emplace_back(at, at + size);
+    }
+    // Neighbours become one part, with the small gaps between them.
+    constexpr uint64_t kGap = 256u << 10;
+    std::sort(ranges.begin(), ranges.end());
+    std::vector<DiscCopy::Part> parts;
+    for (const auto& [from, to] : ranges) {
+        if (!parts.empty() && from <= parts.back().to + kGap) parts.back().to = std::max(parts.back().to, to);
+        else parts.push_back({from, to});
+    }
+    copy_->start(path_, std::move(parts), [] { return machine().hw.disc_loading(); });
+}
+
+void Disc::stop_copy() {
+    if (copy_) copy_->stop();
 }
 
 bool Disc::lay_japan(uint64_t offset, uint8_t* buf, size_t len) const {

@@ -8,6 +8,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fepor::rt {
@@ -22,6 +23,8 @@ public:
     uint64_t size() const { return size_; }  // of the disc
     /// Any thread.
     bool read_at(uint64_t offset, uint8_t* buf, size_t len);
+    /// Which bytes of the file a part of the disc is made of: adds (from, to) for each chunk.
+    void where(uint64_t offset, uint64_t len, std::vector<std::pair<uint64_t, uint64_t>>& out) const;
 
 private:
     // The disc is cut into chunks that are packed one by one. A run is a part of the

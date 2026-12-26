@@ -821,6 +821,7 @@ private:
             clean_hidden_colours(snap->rgba.data(), d.width, d.height);
         if (d.format == 14 && d.width == 152 && d.height == 56 && snap->rgba.size() == 152u * 56 * 4)
             close_panel_joint(snap->rgba.data());
+        snap->button = find_button_picture(d.format, d.width, d.height, ram + a, size);
         snap->replacement = find_replacement(d.format, d.width, d.height, ram + a, size, pal);
         cache_bytes_ += snap->rgba.size();
         cache_.emplace(key, snap);

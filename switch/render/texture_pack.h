@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Replacement textures: .dds files of any size, anywhere below the folder
+// Replacement textures: .dds and .png files of any size, anywhere below the folder
 // "textures", named as Dolphin names them:
 //   tex1_<width>x<height>[_m]_<hash>[_<palette hash>]_<format>.dds
 // The files are read by a thread of their own. Until one is there, the
@@ -32,6 +32,12 @@ struct PackImage {
     uint32_t block_height() const { return format == Format::Rgba8 ? 1 : 4; }
     // Of the contents of a .dds file. Returns what is wrong with it, or null.
     const char* parse(std::unique_ptr<uint8_t[]> file, size_t size);
+    // The same for a .png file. Makes the smaller levels too.
+    const char* parse_png(const uint8_t* file, size_t size);
+    // Bytes of all the smaller levels of a picture.
+    static size_t smaller_bytes(uint32_t width, uint32_t height);
+    // Takes a picture with that much room behind it, and fills the room.
+    void make_levels(std::unique_ptr<uint8_t[]> rgba, uint32_t width, uint32_t height);
 };
 
 class TexturePack {
@@ -50,6 +56,8 @@ public:
     // The picture when it is in memory. Otherwise it is read soon, and changes() counts up.
     std::shared_ptr<const PackImage> image(int index);
     bool failed(int index);
+    // The renderer shows this one. Counted for the log.
+    void shown(int index);
     uint32_t changes() const { return changes_.load(std::memory_order_acquire); }
     // Read everything that fits into memory now.
     void precache(bool on);
@@ -59,7 +67,8 @@ private:
         std::string path;
         std::shared_ptr<const PackImage> image;
         uint64_t used = 0;
-        bool wanted = false, failed = false;
+        size_t room = 0;  // about what it takes in memory
+        bool wanted = false, failed = false, shown = false;
     };
     struct Name {
         uint64_t texture = 0, palette = 0;
@@ -75,13 +84,17 @@ private:
     void load(int index);
     int next();          // to read, or -1. Called with the lock.
     void make_room();    // Called with the lock.
+    void report(const char* when);  // Called with the lock.
 
     std::vector<Entry> entries_;
     std::unordered_map<uint64_t, std::vector<Name>> names_;  // by shape; not changed after open()
     std::vector<int> queue_;                                 // wanted by the renderer
     size_t held_ = 0, limit_ = 0;
     uint64_t clock_ = 0;
-    size_t precached_ = 0;  // entries looked at
+    std::vector<int> order_;  // for precaching: small ones first
+    size_t precached_ = 0;    // of order_
+    size_t sized_ = 0;        // entries whose size is known
+    uint32_t shown_ = 0, nextReport_ = 100;
     bool precache_ = false, stop_ = false, reported_ = false;
     std::atomic<uint32_t> changes_{0};
     std::mutex mutex_;
@@ -90,6 +103,9 @@ private:
 };
 
 TexturePack& texture_pack();
+
+// Dolphin's hash of a texture.
+uint64_t texture_hash(const uint8_t* data, size_t size);
 
 // Bytes that can still be allocated.
 size_t free_memory();

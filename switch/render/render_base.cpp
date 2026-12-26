@@ -50,14 +50,18 @@ void Renderer::watch_flat_quad(const DrawCall& d) {
     }
     const uint32_t map = __builtin_ctz(d.traits.usedMaps);
     const GxTextureDesc& tex = d.st.textures[map];
-    if (tex.width == 608 && tex.height == 512) scene_.wideBackdrop = true;  // the status screen
+    // The status screen and the settings have the same layout wherever they are opened.
+    if (tex.width == 608 && tex.height == 512) {
+        scene_.wideBackdrop = true;
+        scene_.base = false;
+    }
     // The room: one opaque picture over the whole 4:3 screen. Conversations have such
     // pictures too. It is a room when the bar with the buttons is there as well (see
     // note_room), and then also on the few screens without the bar.
     if (d.ev.efb_tex[map] >= 0 || !is_texture(tex, kGxCmpr, 608, 448) || color[3] < .99f || !d.ev.snap[map]) return;
     if (!spans(box, kNarrowLeft, kNarrowRight) || box.top > 1.f || box.bottom < 447.f) return;
     scene_.picture = d.ev.snap[map]->uid;
-    if (scene_.picture == room_) scene_.base = true;
+    if (scene_.picture == room_ && !scene_.wideBackdrop) scene_.base = true;
 }
 
 // The game frame is complete.
@@ -159,8 +163,12 @@ void Renderer::place_base_quad(DrawCall& d, SpriteBatch& batch, const GxVertex* 
     }
     // The names of the buttons at the bottom, and the people.
     if (box.top > 407.f && box.bottom < 449.f) return;
-    if (is(kGxC8, 232, 296) || is(kGxC8, 192, 128)) {
-        cell.shift = box.middle() < kGuestCentre ? -kSide : kSide;
+    // Large portraits come in many widths and are often wider than the window they are in,
+    // which cuts them off. They are never a window themselves.
+    if (is(kGxC8, 192, 128) || (tex && tex->format == kGxC8 && tex->height >= 200 && tex->width < 700 && tex->height != 216)) {
+        const float x = box.middle(), y = .5f * (box.top + box.bottom);
+        const SideWindow* window = base_window(d, GuestBox{x, x + 1.f, y, y + 1.f}, false, true);
+        cell.shift = window ? window->shift : x < kGuestCentre ? -kSide : kSide;
         return;
     }
     // Things of some size are panels, and what is drawn inside them moves along. The rest is content.
@@ -181,6 +189,8 @@ void Renderer::place_base_quad(DrawCall& d, SpriteBatch& batch, const GxVertex* 
     GuestBox area{box.left - 12.f, box.right + 12.f, box.top - 14.f, box.bottom + 14.f};
     if (is(kGxCmpr, 264, 96)) {  // unit card, portrait above it
         area = {box.left - 8.f, box.right + 20.f, box.top - 40.f, box.bottom + 6.f};
+        if (box.top > 200.f) figureShift_ = cell.shift;  // the one at the top shows a face
+    } else if (!tex && box.width() > 380.f) {  // the units to choose from
         figureShift_ = cell.shift;
     } else if (!tex) {  // the convoy: tabs above the list
         area.top = box.top - 32.f;

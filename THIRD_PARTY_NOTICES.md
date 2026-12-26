@@ -18,8 +18,9 @@ FEPoR-Switch is licensed under GPL-2.0-or-later (see [LICENSE](LICENSE)). It bui
 - **Zstandard and .rvz**: the readers here were written for this project from
   [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878) and
   [Dolphin's description of the format](https://github.com/dolphin-emu/dolphin/blob/master/docs/WiaAndRvz.md).
-- **Noto Sans Medium** (Copyright 2022 The Noto Project Authors, SIL Open Font License 1.1,
-  see `switch/render/menu_font-OFL.txt`): baked into `switch/render/menu_font.h` for the settings menu.
+- **Noto Sans Medium and Bold** (Copyright 2022 The Noto Project Authors, SIL Open Font License 1.1,
+  see `switch/render/menu_font-OFL.txt`): Medium is baked into `switch/render/menu_font.h` for the settings
+  menu, Bold into `switch/render/button_font.h` for the button pictures.
 - **SMAA** (Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez): the
   edge smoothing follows their published method. The shaders and tables here are this project's own.
 - **FFmpeg** (LGPL/GPL as shipped in devkitPro's switch-ffmpeg): its THP decoder plays the game's

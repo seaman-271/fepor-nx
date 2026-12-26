@@ -41,6 +41,7 @@ struct DrawCall {
     bool areaFilter = false;  // average the texels under a pixel
     bool text = false;
     bool portrait = false;
+    uint32_t buttonStrip = 0;  // the texture to use instead, see use_button_strip()
     bool mirrorS = false;  // go on with the mirrored texture beyond its sides
 
     // Filled by choose_textures().

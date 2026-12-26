@@ -185,6 +185,18 @@ const uint8_t* Rvz::chunk(uint32_t number, uint64_t offset, size_t len) {
     return slot->data.data();
 }
 
+void Rvz::where(uint64_t offset, uint64_t len, std::vector<std::pair<uint64_t, uint64_t>>& out) const {
+    for (const Run& r : runs_) {
+        const uint64_t from = std::max(offset, r.offset), to = std::min(offset + len, r.offset + r.size);
+        if (from >= to) continue;
+        for (uint64_t k = (from - r.offset) / chunkSize_; k <= (to - 1 - r.offset) / chunkSize_ && k < r.count; k++) {
+            if (r.first + k >= chunks_.size()) return;
+            const Chunk& c = chunks_[size_t(r.first + k)];
+            if (const uint32_t stored = c.stored & ~kCompressed) out.emplace_back(uint64_t{c.at} * 4, uint64_t{c.at} * 4 + stored);
+        }
+    }
+}
+
 bool Rvz::read_at(uint64_t offset, uint8_t* buf, size_t len) {
     std::lock_guard<std::mutex> lk(mu_);
     while (len) {

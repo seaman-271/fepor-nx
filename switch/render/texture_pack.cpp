@@ -15,6 +15,8 @@
 
 #include "fepor/rt.h"
 #include "frame_queue.h"
+#include "button_pictures.h"
+#include "png_image.h"
 #include "sprite_layout.h"
 
 #ifdef __SWITCH__
@@ -32,6 +34,11 @@ constexpr size_t kMaxFile = 256u << 20;
 constexpr size_t kKeepFree = 384u << 20;  // for the rest of the program
 
 uint32_t le32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | uint32_t(p[3]) << 24; }
+
+bool has_ending(const std::string& name, const char* ending) {
+    return name.size() > 4 && !::strcasecmp(name.c_str() + name.size() - 4, ending);
+}
+bool is_png(const std::string& name) { return has_ending(name, ".png"); }
 
 uint64_t rotate(uint64_t v, int bits) { return v << bits | v >> (64 - bits); }
 
@@ -176,6 +183,83 @@ const char* PackImage::parse(std::unique_ptr<uint8_t[]> file, size_t size) {
     return nullptr;
 }
 
+const char* PackImage::parse_png(const uint8_t* file, size_t size) {
+    PngImage png;
+    uint32_t width, height;
+    if (!png_size(file, size, width, height)) return "not a .png file";
+    if (width > kMaxSide || height > kMaxSide) return "wider or higher than 8192";
+    if (free_memory() < size_t(width) * height * 8 + kKeepFree / 2) return "too large for the free memory";
+    if (const char* problem = png_read(file, size, kMaxSide, smaller_bytes(width, height), png)) return problem;
+    make_levels(std::move(png.rgba), width, height);
+    return nullptr;
+}
+
+size_t PackImage::smaller_bytes(uint32_t width, uint32_t height) {
+    size_t bytes = 0;
+    while (width > 1 || height > 1) {
+        width = std::max(width / 2, 1u), height = std::max(height / 2, 1u);
+        bytes += size_t(width) * height * 4;
+    }
+    return bytes;
+}
+
+// Clear pixels often hide a colour nobody was meant to see, such as white. Between texels the
+// filter mixes it in and shows a line, so those beside visible ones take over their colour.
+static void hide_clear_pixels(uint8_t* rgba, uint32_t width, uint32_t height) {
+    const size_t row = size_t(width) * 4;
+    for (uint32_t y = 0; y < height; y++) {
+        uint8_t* p = rgba + y * row;
+        for (uint32_t x = 0; x < width; x++, p += 4) {
+            if (p[3]) continue;
+            uint32_t sum[3] = {}, alpha = 0;
+            for (int dy = y ? -1 : 0; dy <= (y + 1 < height ? 1 : 0); dy++)
+                for (int dx = x ? -1 : 0; dx <= (x + 1 < width ? 1 : 0); dx++) {
+                    const uint8_t* q = p + ptrdiff_t(dy) * ptrdiff_t(row) + dx * 4;
+                    alpha += q[3];
+                    for (int k = 0; k < 3; k++) sum[k] += uint32_t(q[k]) * q[3];
+                }
+            if (!alpha) continue;
+            for (int k = 0; k < 3; k++) p[k] = uint8_t((sum[k] + alpha / 2) / alpha);
+        }
+    }
+}
+
+void PackImage::make_levels(std::unique_ptr<uint8_t[]> rgba, uint32_t width, uint32_t height) {
+    data = std::move(rgba);
+    format = Format::Rgba8;
+    levels.clear();
+    bytes = 0;
+    for (uint32_t w = width, h = height;; w = std::max(w / 2, 1u), h = std::max(h / 2, 1u)) {
+        levels.push_back(Level{w, h, bytes, size_t(w) * h * 4});
+        bytes += levels.back().bytes;
+        if (w == 1 && h == 1) break;
+    }
+    hide_clear_pixels(data.get(), width, height);
+    for (size_t i = 1; i < levels.size(); i++) {
+        const Level &from = levels[i - 1], &to = levels[i];
+        uint8_t* p = data.get() + to.offset;
+        for (uint32_t y = 0; y < to.height; y++) {
+            const uint8_t* row = data.get() + from.offset + size_t(y) * 2 * from.width * 4;
+            const size_t down = from.height > 1 ? size_t(from.width) * 4 : 0, right = from.width > 1 ? 4 : 0;
+            for (uint32_t x = 0; x < to.width; x++, p += 4, row += 8) {
+                // Weighed by alpha, or the hidden colour of clear pixels would show at the edges.
+                const uint8_t* four[4] = {row, row + right, row + down, row + down + right};
+                uint32_t sum[3] = {}, alpha = 0;
+                for (const uint8_t* q : four) {
+                    alpha += q[3];
+                    for (int k = 0; k < 3; k++) sum[k] += uint32_t(q[k]) * q[3];
+                }
+                for (int k = 0; k < 3; k++)
+                    p[k] = alpha ? uint8_t((sum[k] + alpha / 2) / alpha) : uint8_t((four[0][k] + four[3][k]) / 2);
+                p[3] = uint8_t((alpha + 2) / 4);
+            }
+        }
+        hide_clear_pixels(data.get() + to.offset, to.width, to.height);
+    }
+}
+
+uint64_t texture_hash(const uint8_t* data, size_t size) { return xxh64(data, size); }
+
 TexturePack& texture_pack() {
     static TexturePack pack;
     return pack;
@@ -212,7 +296,7 @@ bool TexturePack::add_file(const std::string& folder, const std::string& file) {
     if (name.anyTexture && (!name.hasPalette || name.anyPalette)) return false;  // would fit everything
     name.entry = int(entries_.size());
     names_[shape(format, width, height)].push_back(name);
-    entries_.push_back(Entry{folder + "/" + file, nullptr, 0, false, false});
+    entries_.push_back(Entry{folder + "/" + file, nullptr});
     return true;
 }
 
@@ -229,7 +313,7 @@ void TexturePack::add_folder(const std::string& folder, int depth) {
             isFolder = ::stat((folder + "/" + name).c_str(), &st) == 0 && S_ISDIR(st.st_mode);
         }
         if (isFolder) folders.push_back(name);
-        else if (name.size() > 4 && !::strcasecmp(name.c_str() + name.size() - 4, ".dds")) files.push_back(name);
+        else if (is_png(name) || has_ending(name, ".dds")) files.push_back(name);
     }
     ::closedir(dir);
     // In a fixed order: of two files for one texture, the first counts.
@@ -248,7 +332,7 @@ void TexturePack::open(const char* folder) {
     const uint64_t start = fepor::rt::profile_ns();
     add_folder(folder, 0);
     if (entries_.empty()) return;
-    log_printf("textures: %u .dds files found in %u ms\n", files(),
+    log_printf("textures: %u files found in %u ms\n", files(),
                unsigned((fepor::rt::profile_ns() - start) / 1'000'000));
     thread_ = std::thread([this] {
         fepor::rt::pin_thread("textures", 2, 0x3b);
@@ -262,7 +346,9 @@ void TexturePack::stop() {
         stop_ = true;
     }
     wake_.notify_all();
-    if (thread_.joinable()) thread_.join();
+    if (!thread_.joinable()) return;
+    thread_.join();
+    report("at the end");
 }
 
 int TexturePack::find(uint8_t format, uint32_t width, uint32_t height, const uint8_t* data, size_t size,
@@ -304,7 +390,7 @@ bool TexturePack::failed(int index) {
 void TexturePack::precache(bool on) {
     if (entries_.empty()) return;
     std::lock_guard<std::mutex> lock(mutex_);
-    if (on && !precache_) precached_ = 0, reported_ = false;
+    if (on && !precache_) order_.clear(), precached_ = 0, reported_ = false;
     precache_ = on;
     wake_.notify_one();
 }
@@ -316,17 +402,33 @@ int TexturePack::next() {
         return index;
     }
     if (!precache_) return -1;
-    while (precached_ < entries_.size() && held_ < limit_) {
-        const Entry& entry = entries_[precached_++];
-        if (!entry.image && !entry.failed) return int(precached_ - 1);
+    while (precached_ < order_.size()) {
+        const Entry& entry = entries_[order_[precached_]];
+        if (!entry.image && !entry.failed && held_ + entry.room > limit_) break;  // the rest is larger
+        ++precached_;
+        if (!entry.image && !entry.failed) return order_[precached_ - 1];
     }
-    if (!reported_) {
+    if (!reported_ && !order_.empty()) {
         reported_ = true;
-        size_t ready = 0;
-        for (const Entry& entry : entries_) ready += entry.image != nullptr;
-        log_printf("textures: precached %u of %u files, %u MB\n", unsigned(ready), files(), unsigned(held_ >> 20));
+        report("precached");
     }
     return -1;
+}
+
+void TexturePack::report(const char* when) {
+    size_t ready = 0, failed = 0;
+    for (const Entry& entry : entries_) ready += entry.image != nullptr, failed += entry.failed;
+    log_printf("textures: %s: %u of %u files in memory (%u MB), %u shown so far, %u cannot be used\n", when, unsigned(ready),
+               files(), unsigned(held_ >> 20), shown_, unsigned(failed));
+}
+
+void TexturePack::shown(int index) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (entries_[index].shown) return;
+    entries_[index].shown = true;
+    if (++shown_ < nextReport_) return;
+    nextReport_ *= 2;
+    report("playing");
 }
 
 void TexturePack::make_room() {
@@ -361,7 +463,8 @@ void TexturePack::load(int index) {
                 if (!n) break;
                 got += n;
             }
-            if (got == size_t(size)) problem = image->parse(std::move(file), size_t(size));
+            if (got == size_t(size))
+                problem = is_png(path) ? image->parse_png(file.get(), got) : image->parse(std::move(file), got);
         }
         std::fclose(f);
     }
@@ -384,7 +487,26 @@ void TexturePack::run() {
     // What the renderer took has been allocated by the time it asks for the first file.
     while (!stop_) {
         const size_t free = free_memory();
-        limit_ = std::min(held_ + (free > kKeepFree ? free - kKeepFree : 0), size_t(1536) << 20);
+        // Give memory back when the game has taken more since.
+        limit_ = free >= kKeepFree ? held_ + (free - kKeepFree) : held_ - std::min(held_, kKeepFree - free);
+        limit_ = std::min(limit_, size_t(1536) << 20);
+        make_room();
+        if (precache_ && order_.empty() && queue_.empty()) {
+            // Their sizes. This takes a while on an SD card, so the renderer may ask for files meanwhile.
+            while (sized_ < entries_.size() && queue_.empty() && !stop_) {
+                Entry& entry = entries_[sized_++];
+                lock.unlock();
+                struct stat st{};
+                const size_t size = ::stat(entry.path.c_str(), &st) == 0 ? size_t(st.st_size) : 0;
+                const size_t room = is_png(entry.path) ? size * 8 : size;
+                lock.lock();
+                entry.room = room;
+            }
+            if (sized_ < entries_.size()) continue;
+            order_.resize(entries_.size());
+            for (size_t i = 0; i < order_.size(); i++) order_[i] = int(i);
+            std::stable_sort(order_.begin(), order_.end(), [&](int a, int b) { return entries_[a].room < entries_[b].room; });
+        }
         const int index = next();
         if (index < 0) {
             wake_.wait(lock);
@@ -397,6 +519,10 @@ void TexturePack::run() {
 }
 
 }  // namespace fepor_nx
+
+int fepor::rt::find_button_picture(uint8_t format, uint32_t width, uint32_t height, const uint8_t* data, size_t size) noexcept {
+    return fepor_nx::button_pictures().find(format, width, height, data, size);
+}
 
 int fepor::rt::find_replacement(uint8_t format, uint32_t width, uint32_t height, const uint8_t* data, size_t size,
                                 const std::vector<uint8_t>* palette) noexcept {
